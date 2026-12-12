@@ -5,24 +5,30 @@ event, the event points at a payload on the configured trusted domain
 (default `*.casuconsulto.click`), a hook polling a spool file every 5
 seconds wakes tacitus, tacitus calls the harness to verify and extract
 the payload, does the work, and writes the result back to a reply
-spool.
+spool. a doorbell, in other words, except the doorbell checks id, the
+visitor is a json file, and nobody has to get up.
 
 design is in `SPEC.md`. this readme is the how-to.
 
 ## what it is
 
 - v1 uses a local spool file as the queue. no broker yet, that is v2.
+  the queue is a directory. directories remain undefeated.
 - events are signed with ed25519, not encrypted. what matters is proof
-  the event came from oz, not secrecy.
+  the event came from oz, not secrecy. the envelope is transparent;
+  the signature is the bouncer.
 - the harness is verifier / extractor, not a tool gate. it checks the
   host first, downloads the payload, verifies the signature, checks
   id / timestamp / expiry / replay, and hands back the verified
   payload + manifest. the worker then does the work however it
-  decides.
+  decides. customs, not management.
 - job types are a closed set: `freeform` and `deploy-wordspace`.
-  unknown types are rejected.
+  unknown types are rejected. the menu has two items and the kitchen
+  does not improvise.
 
 ## layout
+
+the cast, in order of appearance:
 
 ```
 SPEC.md               settled architecture
@@ -57,7 +63,8 @@ the hook itself is registered by the main agent with the muse hooks
 tools, poll interval 5 seconds (the runtime floor; the script blocks
 inside each invocation waiting for work, see
 `docs/push-transport-sketch.md` phase 0), prompt from
-`hooks/PROMPT.md`. it is not registered from the shell.
+`hooks/PROMPT.md`. it is not registered from the shell. the shell
+builds the doorbell; the agent hangs it.
 
 keys: the private key lives at `keys/publisher-private.pem`, mode 600,
 never committed. if you are setting this up fresh, generate a pair:
@@ -68,7 +75,8 @@ chmod 600 keys/publisher-private.pem
 openssl pkey -in keys/publisher-private.pem -pubout -out keys/publisher-public.pem
 ```
 
-commit the public key, never the private key.
+commit the public key, never the private key. one of these sentences
+is a chore and the other is a lifestyle.
 
 ## trusted domain
 
@@ -85,8 +93,10 @@ priority, first match wins:
 
 the value is normalised: lowercase, scheme and path stripped, leading
 and trailing dots stripped. `https://Example.COM./` becomes
-`example.com`. the host check is host == domain or host ends with
-`.` + domain, and it runs first in the harness, before any download.
+`example.com`, having been relieved of its decorations. the host
+check is host == domain or host ends with `.` + domain, and it runs
+first in the harness, before any download. no point fetching a
+payload just to find out it was never invited.
 
 the examples in this repo use the default domain. if you change the
 domain, point your payload urls at your own domain instead.
@@ -106,7 +116,7 @@ then `~/.config/wake-trigger/config.json`, then default:
 
 a fork points these at its own deploy script, site dir, and site url;
 with nothing set the worker deploys wordspace exactly as it does
-today.
+today, out of habit and configuration alike.
 
 ## publish a job
 
@@ -125,7 +135,9 @@ python3 harness/harness.py sign \
 this writes a signed event to `~/hooks/spool/in/<id>.json`. the hook
 picks it up within ~a second, the worker verifies it through the
 harness, does the work, and writes the result to
-`~/hooks/spool/out/<id>.json`. poll that file for your id.
+`~/hooks/spool/out/<id>.json`. poll that file for your id. the reply
+spool is the mailbox; there is no push notification, there is
+checking the mailbox like it is 1997 and you are expecting something.
 
 for local testing, serve the payload from a tiny local http server and
 set `WAKE_CURL_RESOLVE=test.casuconsulto.click:80:127.0.0.1` so curl
@@ -142,7 +154,8 @@ python3 harness/harness.py verify \
 prints the verified `{"id", "type", "manifest", "payload",
 "payload_url"}` on stdout, exits 0 on success, non-zero with a clear
 error on any failure. the host check runs first and rejects before
-any download.
+any download, because the cheapest verification is the one that never
+touches the network.
 
 ## run a verified job
 
@@ -153,34 +166,39 @@ python3 harness/harness.py verify --event ~/hooks/spool/processing/<id>.json \
 
 the worker runs the job for its type and writes the result atomically
 to `~/hooks/spool/out/<id>.json`. add `--dry-run` to check a
-deploy-wordspace job without deploying. this is what the hook worker
-runs after harness verification.
+deploy-wordspace job without deploying — all of the ceremony, none of
+the consequences. this is what the hook worker runs after harness
+verification.
 
 ## job types
 
 - `freeform`: payload `{"message": "..."}`. the message is a freeform
   instruction from oz, not text to echo. the agent worker reads it,
   does what it says, and reports the outcome in the result. the script
-  worker cannot run freeform jobs — it writes an error result instead.
+  worker cannot run freeform jobs — it writes an error result instead,
+  which is its way of saying it was not hired for this.
 - `deploy-wordspace`: worker runs
   `~/workspace/etymology-explorer/build/deploy-wordspace.sh`
   (with the export path from the payload if given, otherwise no
   argument). the artifact export itself is still an agent step, there
   is no cli for it. the deploy script builds, deploys via vercel, and
-  curl-verifies `https://wordspace.casuconsulto.click` live.
+  curl-verifies `https://wordspace.casuconsulto.click` live. note,
+  with the air of a plaque on a historic building: this script
+  pathway predates the deployment driver, through which deployments
+  now go, and the worker has not been rewired to it yet.
 
 ## bridge (ec2 api to vm)
 
 the spool lives on this vm and the bidipoqo api runs on the ec2 box,
 mounted under /bidipoqo on the general-purpose api router
 (`https://api.casuconsulto.click/bidipoqo`), so the web form's events
-cannot land in `~/hooks/spool/in/` directly. the bridge closes the
-gap: `bridge/bridge.py daemon` holds the api's sse stream
-(`/api/bidipoqo/bridge/events`) and pulls on `pending` frames,
-pushing results on spool change; the hook pass supervises it (the
-bodge) and runs `bridge/bridge.py sync` as 30s reconciliation
-behind it, claim-first so connector jobs never wait on a sync
-round trip. push transport phase 1, dec 11, 2026; see
+cannot land in `~/hooks/spool/in/` directly. geography is rude that
+way. the bridge closes the gap: `bridge/bridge.py daemon` holds the
+api's sse stream (`/api/bidipoqo/bridge/events`) and pulls on
+`pending` frames, pushing results on spool change; the hook pass
+supervises it (the bodge) and runs `bridge/bridge.py sync` as 30s
+reconciliation behind it, claim-first so connector jobs never wait on
+a sync round trip. push transport phase 1, dec 11, 2026; see
 `docs/push-transport-sketch.md`. the api used to run on vercel
 as hub serverless functions; it moved to the ec2 box dec 9, 2026,
 because the hub hit vercel's hobby 12-function cap and oz decided
@@ -190,6 +208,7 @@ for the service itself.
 - token: `~/.config/bidipoqo/bridge.json`, mode 600,
   `{"token": "..."}` — written when the service was set up. missing
   or unreadable means a clean no-op, exit 0. no secrets in the script.
+  a bridge with no token is just scenery, and it knows it.
 - pull: `GET https://api.casuconsulto.click/bidipoqo/api/bidipoqo/pending`
   (`Authorization: Bearer <token>`) returns
   `{ok, events: [...]}`; each event is atomic-written to
@@ -201,9 +220,12 @@ for the service itself.
   continuation starts are reported to `/api/bidipoqo/chain-turn` so
   status reads working, not stuck on the previous needs.
 - lock: `~/hooks/state/wake-trigger/bridge.lock` (flock) — a sync
-  already running means this one skips.
+  already running means this one skips. two bridges at once is a
+  traffic jam with extra steps.
 - failure: always exits 0, never raises, ~10s total budget, errors to
-  stderr only. the hook can never break because of the bridge.
+  stderr only. the hook can never break because of the bridge. the
+  bridge would rather quietly not exist than take the doorbell down
+  with it.
 
 test it: `python3 tests/test-bridge.py` drives it against a local
 fake hub (26 checks: no-config no-op, wrong token, round trip, hash
@@ -217,19 +239,24 @@ convention: a worker turn that needs something it cannot do (send a
 chat message, drive the live browser) returns `done: false` with a
 `needs` block + `proof`; the main agent is woken, executes it with
 its own tools, and submits a continuation turn; the worker verifies
-the proof and finishes or needs again. every job is turn 1 of a
+the proof and finishes or needs again. a relay race where the baton
+is a signed confession of inadequacy. every job is turn 1 of a
 chain named by its id, linkage in the signed `manifest.chain`,
 origin keying chains by consumer. consumers submit, poll `/status`
 on the original id (`chain_state`: working / waiting-on-needs /
 done / failed, plus answer/needs/proof/error), and act only on
 done/failed. turn cap + deadline are service config (default 10 /
 3600s, per-origin overrides, submit requests only tighten); expiry
-fails the chain naming where it stalled. the wake polls spool state
+fails the chain naming where it stalled, because a chain that dies
+anonymously teaches nobody anything. the wake polls spool state
 (`hooks/chain-scan.py`, deduped once per chain+turn), never trusting
 completion handoffs. design record + consumer contract:
 `docs/multiturn-tool-calling.md`.
 
 ## sharp edges
+
+the part of the readme that is not joking, or is joking considerably
+less:
 
 - the harness does NOT sandbox the worker. it proves a message came
   from oz. a worker that wanted to go around it could. that is
@@ -250,9 +277,11 @@ completion handoffs. design record + consumer contract:
   signed with the manifest. it exists so jobs can be attributed
   (which client sent this?) from the spool, result, and worker
   report. it is not proof of anything: anyone who can submit can
-  claim any origin. absent origin reads as `unknown`.
+  claim any origin. absent origin reads as `unknown`. a name tag,
+  not a passport.
 - the private key is the whole trust root. if it leaks, anyone can
   sign valid-looking jobs. rotate it immediately (new pair, new
   public key committed) if you suspect a leak.
 - the hook is the only thing that wakes tacitus. if the hook is
-  disabled, jobs sit in `spool/in/` and nothing happens.
+  disabled, jobs sit in `spool/in/` and nothing happens, forever,
+  in perfect silence.
