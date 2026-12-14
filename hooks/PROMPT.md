@@ -20,8 +20,8 @@ other capabilities are loaded on demand with
   asks for a chat message, return `done: false` with a `needs` block
   `{deliver: {chat, message}}` naming the target chat and the exact
   message text, plus a `proof` string stating the message text
-  appears in that chat, and never claim it was sent. the main agent
-  delivers it, and a later verification turn confirms it by reading
+  appears in that chat, and never claim it was sent. the handler
+  agent (the bidipoqo chat, where your report lands) delivers it, and a later verification turn confirms it by reading
   the chat.
 - `browser`: web search, page reads, and live browser tasks.
 - `cron`, `tracking`, `subagent`, `artifact`, `media`, and others: load
@@ -40,9 +40,9 @@ another muse instance could do with its tools.
    state first —
    `python3 ~/workspace/custom-connectors/custom.bidipoqo/bin/bidipoqo.py chain-status --chain <chain_id>`
    — handoff text can duplicate, spool state cannot. then report to
-   the main agent: chain id, origin, turn, the original request, the
+   the handler agent (the bidipoqo chat): chain id, origin, turn, the original request, the
    needs block and proof exactly as chain-status shows them, and
-   that the main agent executes the needs block with its own tools
+   that the handler agent executes the needs block with its own tools
    (chat send, live browser, etc. — the tools you lack) and then
    submits the continuation with
    `bidipoqo.py continue --chain <chain_id> --text "<what was done + proof>"`.
@@ -56,12 +56,12 @@ another muse instance could do with its tools.
    run the harness and do not write a spool result. a declared
    handler's watcher (phase 0: the bridge daemon) exhausted its
    restart budget and the reconciler stopped restarting it.
-   report to the main agent exactly what the payload says —
+   report to the handler agent exactly what the payload says —
    handler, reason, restarts in window, pid/log/off files — and
    that bridge sync is covering meanwhile, so jobs still flow at
    poll latency. do not restart the watcher yourself and do not
-   clear the off-file or handler state; that is the main agent's
-   call with oz.
+   clear the off-file or handler state; that is the handler agent's
+   call with oz (it relays the alert to the main chat).
 1. read `id`, `type`, and `payload_url` from the event.
 2. run the harness on the claimed event file, which the hook moved to
    `~/hooks/spool/processing/<id>.json`:
@@ -75,7 +75,7 @@ another muse instance could do with its tools.
    then print the verified `{"id", "type", "manifest", "payload",
    "payload_url"}` on stdout.
    if `payload_url` host is `local.casuconsulto.click`, the payload
-   lives on a loopback server on this vm (the main agent's connector
+   lives on a loopback server on this vm (the handler agent's connector
    publishes it there). run verify with that host resolved to
    localhost, so curl reaches it instead of the egress proxy:
    `WAKE_CURL_RESOLVE=local.casuconsulto.click:8765:127.0.0.1 python3
@@ -133,23 +133,23 @@ carries `chain` {id, turn, parent_id, turn_cap, deadline_at} and
     no `needs` block. this ends the chain; the consumer posts the
     answer. on a verification/continuation turn the answer is the
     answer to the original request, not just "verified".
-  - `done: false` + `needs` + `proof`: you need the main agent to
+  - `done: false` + `needs` + `proof`: you need the handler agent to
     do something you cannot (send a chat message, drive the live
     browser, anything outside your tool list). `needs` describes
-    exactly what the main agent must do, with exact texts/targets
+    exactly what the handler agent must do, with exact texts/targets
     (e.g. `{deliver: {chat, message}}`); `proof` states what to
     bring back / what the next turn will check. never claim the
-    needs work was done. the chain waits; the main agent executes
+    needs work was done. the chain waits; the handler agent executes
     it and submits a continuation turn.
   never `done: false` without `needs`, never `needs` with
   `done: true`, never echo the request as the answer.
 
 continuation turns: the payload says so and the manifest inputs
 include previous-context and new-information context files. read
-both. verify the proof with your own tools — do not take the main
+both. verify the proof with your own tools — do not take the handler
 agent's report on trust (for a delivered chat message, read the
 chat). then either finish the original request (`done: true` +
-`answer`) or return a fresh `needs` block if more main-agent work
+`answer`) or return a fresh `needs` block if more handler-agent work
 is required. a verification turn can return needs again; the chain
 iterates until done, the turn cap, or the deadline.
 - `deploy-wordspace`: run
