@@ -163,3 +163,82 @@ the chat side of the contract, same for every handler:
 - restart budget numbers (lean: 5 restarts / 10 min, then alert).
 - does main keep a copy of handler alerts only, or also a daily
   one-line handler health note? (lean: alerts only.)
+
+## review amendments — 2026-12-14, bidipoqo chat
+
+reviewed against the live hook/bridge surface. principle and phase 0
+shape stand; three premises above are wrong or undefined and are
+corrected here. where this section conflicts with the text above, this
+section wins.
+
+1. **delivery routing: premise already discharged, mechanism unknown.**
+   `hooks.view wake-spool` shows delivery `{"surface":"main"}`, but
+   empirically every wake-spool handoff lands in the bidipoqo chat, and
+   needs blocks were executed end to end from that chat twice live on
+   dec 11 (hardchats chain test + timing chain). so phase 1's proof
+   obligation is done, and either the runtime routes by originating
+   chat despite the config, or main relays invisibly. before flipping
+   any config: probe job before/after to establish which mechanism
+   actually routes — flipping a disconnected knob changes nothing,
+   flipping a connected one could double-deliver. `hooks/PROMPT.md`
+   also says "report to the main agent / main agent executes" in the
+   chain-wake branch and return contract; a delivery flip without a
+   prompt flip leaves the worker addressing the wrong agent.
+2. **origin routing has no mechanism yet.** one hook has one delivery
+   target; `wake()` takes no per-wake destination. phase 2 therefore
+   means N hooks polling one spool, and the current claim (move
+   `in/` -> `processing/`, origin inside the signed event) races
+   between hooks, with shared chain-scan dedupe state. the partition
+   must be named before phase 2: per-handler spool dirs, or
+   origin-peek before claim (origin is self-reported pre-verify — fine
+   for routing, not for trust), plus per-origin chain-scan ownership.
+   as originally written, phase 2 would break claim-first
+   exactly-once-ish behavior.
+3. **"oldest unhandled spool item" does not exist.** `processing/`
+   retains claimed events after completion and `out/` accumulates
+   results forever (no pruning), so raw spool age reads as permanent
+   backlog. handling-health is two separate signals: items sitting in
+   `in/` past age X, and chains in `waiting-on-needs` past age Y
+   (chain-scan state). backlog alerting keys off needs-wait age
+   against the 3600s chain deadline, not a flat 900s — a healthy slow
+   chain legitimately waits, and alerting on correct behavior trains
+   everyone to ignore alerts.
+
+smaller corrections, all adopted:
+
+- handler protocol step 2: delegate other work, but **needs execution
+  stays in the handler chat's own turn** — `chat.send_message` and the
+  live browser are exactly what workers/subagents may lack (worker
+  provably lacks `chat.send_message`). delegating needs stalls chains
+  to deadline.
+- registry mirroring: no manual repo -> state-dir mirror (remembered
+  steps are the failure this spec exists to kill). the reconciler
+  reads the repo file directly, or mirrors in-pass with a hash check.
+- watcher command entries carry cwd, env, and absolute paths;
+  pid cmd-match matches the real cmdline. the current supervisor
+  starts the daemon with absolute paths and config/state env.
+- kill switch keeps both existing forms: off-file **and**
+  `WAKE_BRIDGE_DAEMON=off` env, or phase 0 is not behavior-identical.
+- restart budget and minimal alert (wake main) ship in the same phase.
+  today the supervisor restarts unbounded; a budget without alerting
+  is silent death. phase 3 keeps flap detection and the status
+  readout, not the first alert.
+- bounded-wait is capped across all handlers per pass, not per
+  handler, so claim latency stays where push phase 1 put it (~0.26s).
+- registry entries declare **locality**. the pair-terminal watcher
+  lives on the lenovo; a vm reconciler can only ssh-ensure it, and
+  lenovo-asleep must read as unreachable-is-normal, not burn restart
+  budget and alert. required before phase 2.
+- handler protocol step 3 names real state: no handler watermark
+  exists today; the chain-scan dedupe file is the closest thing.
+  name actual files per handler in the registry.
+- registry in the public repo carries chat_ids. not secrets, but it
+  needs a conscious yes from oz.
+
+open calls, answered in review: pid + properly-defined spool-age for
+phase 0, heartbeat when paird needs it; 5 restarts / 10 min with the
+alert in the same phase; alerts only, no daily health note.
+
+revised phase 1: probe the actual delivery mechanism, flip prompt
+wording with any config flip, no needs proof owed. net: with these
+amendments, phase 0 is safe to build on oz's word.
