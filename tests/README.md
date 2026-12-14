@@ -14,6 +14,9 @@ submit turn-1 linkage, local aggregation, continue + refusals;
 temp spool, real harness signing)
 run: `python3 tests/test-chain-scan.py` (needs/failed wake detection:
 dedupe, unsigned refusal, stale guard, cap/deadline failure)
+run: `python3 tests/test-reconcile.py` (handler reconciliation phase 0:
+registry, cmd-match, restart budget + alert dedupe, kill switches,
+dry-run, locality, health definitions, hook alert wake)
 
 serves a test payload from a local http server and maps
 `test.casuconsulto.click` to 127.0.0.1 with curl `--resolve`, so the
