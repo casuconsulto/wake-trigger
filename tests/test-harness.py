@@ -262,8 +262,15 @@ def main():
         home2 = os.path.join(tmp, "home2")
         for d in ("hooks/spool/in", "hooks/spool/processing", "hooks/spool/out",
                   "hooks/state/wake-trigger", ".config/bidipoqo",
-                  "workspace/wake-trigger/bridge"):
+                  "workspace/wake-trigger/bridge",
+                  "workspace/wake-trigger/hooks"):
             os.makedirs(os.path.join(home2, d))
+        # reconciler + registry, invoked from the repo path like
+        # chain-scan.py; registry ~ paths expand into the temp home
+        import shutil
+        for name in ("reconcile.py", "handlers.json"):
+            shutil.copy(os.path.join(ROOT, "hooks", name),
+                        os.path.join(home2, "workspace/wake-trigger/hooks", name))
         with open(os.path.join(home2, ".config/bidipoqo/bridge.json"), "w") as f:
             json.dump({"token": "test"}, f)
         stub = os.path.join(home2, "workspace/wake-trigger/bridge/bridge.py")

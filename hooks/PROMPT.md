@@ -51,6 +51,17 @@ another muse instance could do with its tools.
    re-report a stale needs as current. for chain_failed, report the
    error naming where the chain stalled. you do not execute the
    needs block yourself and you do not submit continuations.
+   if the wake payload is a handler alert
+   (`"kind": "handler_alert"`), it is also not a job event: do not
+   run the harness and do not write a spool result. a declared
+   handler's watcher (phase 0: the bridge daemon) exhausted its
+   restart budget and the reconciler stopped restarting it.
+   report to the main agent exactly what the payload says —
+   handler, reason, restarts in window, pid/log/off files — and
+   that bridge sync is covering meanwhile, so jobs still flow at
+   poll latency. do not restart the watcher yourself and do not
+   clear the off-file or handler state; that is the main agent's
+   call with oz.
 1. read `id`, `type`, and `payload_url` from the event.
 2. run the harness on the claimed event file, which the hook moved to
    `~/hooks/spool/processing/<id>.json`:

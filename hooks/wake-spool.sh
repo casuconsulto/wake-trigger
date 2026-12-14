@@ -12,18 +12,20 @@
 # verification is NOT done here — that is the harness's job, in the
 # worker run. this script only claims and wakes.
 #
-# bridge daemon supervision (push transport phase 1, dec 11, 2026):
-# the bridge daemon (bridge/bridge.py daemon) holds the api sse
-# stream and moves events/results in near-real-time. it needs a
-# supervisor and the vm eats processes, so this pass is it — the
-# bodge, oz's call over a systemd user service whose vm-replacement
-# recovery is unverifiable. each pass: if the daemon pidfile is
-# dead/missing and no kill switch is set (WAKE_BRIDGE_DAEMON=off
-# or ~/hooks/state/wake-trigger/bridge-daemon.off), start it
-# detached, log to bridge-daemon.log, brief bounded wait for the
-# pidfile. never blocks the pass beyond that, never breaks the
-# hook if the start fails: an unhealthy daemon just means bridge
-# sync runs this pass, the pre-push behavior.
+# handler reconciliation (phase 0, dec 14, 2026; spec
+# docs/handler-reconciliation.md): declared desired state in
+# hooks/handlers.json, reconciled every pass by hooks/reconcile.py.
+# generalizes the dec 11 supervisor bodge (this pass supervises the
+# bridge daemon because the vm eats processes and a systemd user
+# service's vm-replacement recovery is unverifiable; startup is
+# just the first reconcile pass). phase 0 handler: the bridge
+# daemon. behavior identical to the old supervisor except pid
+# cmd-match and a restart budget (5/10min) whose exhaustion wakes
+# once with a handler_alert payload instead of restarting
+# unbounded. kill switches unchanged: WAKE_BRIDGE_DAEMON=off or
+# ~/hooks/state/wake-trigger/bridge-daemon.off. never breaks the
+# hook: an unhealthy daemon just means bridge sync runs this pass,
+# the pre-push behavior.
 #
 # claim-first ordering + reconciliation cadence: supervisor check,
 # chain-scan, spool claim, then conditional bridge sync. connector
@@ -64,12 +66,9 @@ SPOOL_IN="$HOME/hooks/spool/in"
 SPOOL_OUT="$HOME/hooks/spool/out"
 PROCESSING="$HOME/hooks/spool/processing"
 STATE_DIR="$HOME/hooks/state/wake-trigger"
-DAEMON_PID_FILE="$STATE_DIR/bridge-daemon.pid"
-DAEMON_LOG_FILE="$STATE_DIR/bridge-daemon.log"
-DAEMON_OFF_FILE="$STATE_DIR/bridge-daemon.off"
 LAST_SYNC_FILE="$STATE_DIR/bridge-last-sync"
-BRIDGE_CONFIG="$HOME/.config/bidipoqo/bridge.json"
 BRIDGE_PY="$HOME/workspace/wake-trigger/bridge/bridge.py"
+RECONCILE_PY="$HOME/workspace/wake-trigger/hooks/reconcile.py"
 mkdir -p "$SPOOL_IN" "$SPOOL_OUT" "$PROCESSING"
 
 BLOCK_SECONDS="${WAKE_POLL_BLOCK_SECONDS:-240}"
@@ -79,8 +78,9 @@ case "$BLOCK_SECONDS" in ''|*[!0-9]*) BLOCK_SECONDS=240 ;; esac
 case "$PASS_SECONDS" in ''|*[!0-9]*|0) PASS_SECONDS=2 ;; esac
 case "$SYNC_SECONDS" in ''|*[!0-9]*) SYNC_SECONDS=30 ;; esac
 
-# set by supervisor_check each pass: 1 when the bridge daemon is
-# (now) alive, 0 when it is off/dead/unstartable and sync must cover.
+# set by supervisor_check each pass from reconcile.py output:
+# 1 when the bridge daemon is (now) alive, 0 when it is
+# off/dead/unstartable/budget-exhausted and sync must cover.
 daemon_healthy=0
 
 # cheap signature of spool/out so the wait loop notices a new or
@@ -91,42 +91,28 @@ spool_out_sig() {
     -printf '%f %T@\n' 2>/dev/null | sort | cksum
 }
 
-daemon_alive() {
-  local pid=""
-  [ -f "$DAEMON_PID_FILE" ] || return 1
-  pid="$(cat "$DAEMON_PID_FILE" 2>/dev/null || true)"
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null
-}
-
-# the bodge: this pass supervises the bridge daemon. start it
-# detached when dead, bounded-wait for its pidfile so a crash-loop
-# reads unhealthy (and sync covers) this same pass instead of
-# being retried blind every pass. every failure is swallowed.
+# reconcile declared handlers (phase 0: bridge daemon). the
+# reconciler starts a dead watcher detached with a bounded wait
+# capped across handlers, enforces the restart budget, and emits
+# at most one alert line per budget exhaustion. an alert wakes
+# immediately and exits, deferring this pass's claim to the next
+# invocation (~5s, once per exhaustion). every failure is
+# swallowed: unhealthy just means sync covers this pass.
 supervisor_check() {
   daemon_healthy=0
-  case "${WAKE_BRIDGE_DAEMON:-}" in
-    off|OFF|Off) return 0 ;;
-  esac
-  [ -f "$DAEMON_OFF_FILE" ] && return 0
-  if daemon_alive; then
-    daemon_healthy=1
-    return 0
-  fi
-  # no bridge config = web path not set up; the daemon would exit
-  # instantly and we'd restart it every pass for nothing.
-  [ -f "$BRIDGE_CONFIG" ] || return 0
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  nohup python3 "$BRIDGE_PY" daemon >>"$DAEMON_LOG_FILE" 2>&1 &
-  local ticks=0
-  while [ "$ticks" -lt 12 ]; do
-    if daemon_alive; then
-      daemon_healthy=1
-      return 0
-    fi
-    sleep 0.025
-    ticks=$((ticks + 1))
-  done
+  local out="" line=""
+  out="$(python3 "$RECONCILE_PY" 2>/dev/null || true)"
+  while IFS= read -r line; do
+    case "$line" in
+      daemon_healthy=1) daemon_healthy=1 ;;
+      alert=*)
+        wake "handler alert" "${line#alert=}"
+        exit 0
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
   return 0
 }
 
