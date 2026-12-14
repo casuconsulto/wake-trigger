@@ -242,3 +242,31 @@ alert in the same phase; alerts only, no daily health note.
 revised phase 1: probe the actual delivery mechanism, flip prompt
 wording with any config flip, no needs proof owed. net: with these
 amendments, phase 0 is safe to build on oz's word.
+
+## phase 0 as built — 2026-12-14
+
+oz said go dec 14 ~14:50 cst, leans adopted (pid + properly-defined
+spool-age, heartbeat later; budget 5 restarts / 10 min with the
+minimal alert in phase 0; alerts only, no daily health note).
+chat_ids in the public registry: oz delegated the pick, registry
+stays public with chat_ids — conscious yes, recorded here.
+
+shipped: `hooks/handlers.json` (bridge daemon first handler,
+locality vm, absolute paths + cwd/env, both kill switches,
+requires_file for the bridge config) read from the repo directly
+each pass; `hooks/reconcile.py` invoked from the wake-spool pass
+in the old supervisor slot (pass order unchanged), flock per
+handler, atomic state writes, pid cmd-match against
+/proc/<pid>/cmdline, bounded wait capped across handlers at the
+old 300ms. alert path: budget exhaustion emits one
+`handler_alert` wake payload (deduped in handler state until
+healthy or declared stopped); that pass's claim defers to the
+next invocation. `hooks/PROMPT.md` step 0 carries the
+handler_alert branch; hook re-registered, delivery still main,
+prompt verified byte-identical modulo trailing newline.
+handling-health computed log-only into handler state at most once
+a minute: spool `in/` oldest age, waiting-on-needs as latest
+turn per chain vs deadline. no exponential backoff in phase 0 —
+budget + alert is the only deviation from prior supervisor
+behavior. phases 1+ untouched, each needs its own go; phase 1
+starts with the delivery-mechanism probe.
