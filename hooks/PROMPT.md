@@ -174,7 +174,7 @@ always write a result to `~/hooks/spool/out/<id>.json`, atomic write
 ```json
 {
   "id": "<id>",
-  "type": "<type>",
+  "type": "freeform",
   "status": "ok",
   "started_at": "2026-12-08T03:50:05Z",
   "finished_at": "2026-12-08T03:50:06Z",
