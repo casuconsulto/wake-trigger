@@ -143,10 +143,18 @@ the chat side of the contract, same for every handler:
   bridge daemon as the first handler entry; generalize
   `supervisor_check()` to read the registry. behavior identical to
   today, proven by the same kill test. no delivery change yet.
-- **phase 1 — delivery flip, tested.** wake-spool delivery main ->
-  bidipoqo chat, after proving that chat can execute a needs block
-  end to end (the thing main currently does). flip is one config
-  change; flip back is the rollback.
+- **phase 1 — delivery flip, tested. done 2026-12-14.** needs
+  execution from the bidipoqo chat was already proven live
+  2026-12-11 (hardchats chains); baseline probe under delivery=main
+  completed with its report still routing to the bidipoqo chat, so
+  the flip made declared config match observed routing:
+  delivery {surface: side_chat, to: bidipoqo chat}, prompt wording
+  main agent -> handler agent in the same change, registered prompt
+  == hooks/PROMPT.md modulo trailing newline, dry-run silent.
+  post-flip needs chain bp-20261214-220012-47cf4d (origin
+  delivery-probe): needs wake landed in the bidipoqo chat, handler
+  delivered the exact line, continuation turn 2 verified it by
+  reading the chat, done. flip back remains the rollback.
 - **phase 2 — second handler.** pair-terminal handler (this spec's
   sibling: paird / ping watcher on the lenovo, origin pair-terminal,
   delivery to the pair chat). proves origin routing with a real second
