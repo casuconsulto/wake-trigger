@@ -192,18 +192,28 @@ def compute_health(handler, now):
         result["spool_in_oldest_age_secs"] = round(max(ages), 1) if ages else None
     spool_out = expand(health.get("spool_out"))
     if spool_out and os.path.isdir(spool_out):
-        waiting = []
+        # latest turn per chain decides: a turn-1 needs result whose
+        # chain later completed is history, not waiting. legacy
+        # results without chain metadata are not chains at all.
+        latest = {}
         for path in glob.glob(os.path.join(spool_out, "*.json")):
             try:
                 with open(path) as f:
                     details = (json.load(f) or {}).get("details") or {}
             except (OSError, ValueError):
                 continue
+            chain = details.get("chain") or {}
+            chain_id, turn = chain.get("id"), chain.get("turn")
+            if not chain_id or not isinstance(turn, int):
+                continue
+            if chain_id not in latest or turn > latest[chain_id][0]:
+                latest[chain_id] = (turn, details, path, chain)
+        waiting = []
+        for chain_id, (turn, details, path, chain) in latest.items():
             if details.get("done") is False and details.get("needs"):
-                chain = details.get("chain") or {}
                 waiting.append({
-                    "chain_id": chain.get("id"),
-                    "turn": chain.get("turn"),
+                    "chain_id": chain_id,
+                    "turn": turn,
                     "result_age_secs": round(now - os.path.getmtime(path), 1),
                     "deadline_at": chain.get("deadline_at"),
                 })

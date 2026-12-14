@@ -247,6 +247,16 @@ def main():
                                              "deadline_at": "2999-01-01T00:00:00Z"}}}, f)
         with open(os.path.join(spool_out, "bp-z.json"), "w") as f:
             json.dump({"details": {"done": True, "answer": "ok"}}, f)
+        # completed chain: turn-1 needs + turn-2 done = history
+        with open(os.path.join(spool_out, "bp-c1.json"), "w") as f:
+            json.dump({"details": {"done": False, "needs": {"deliver": {}},
+                                   "chain": {"id": "bp-c", "turn": 1}}}, f)
+        with open(os.path.join(spool_out, "bp-c2.json"), "w") as f:
+            json.dump({"details": {"done": True, "answer": "ok",
+                                   "chain": {"id": "bp-c", "turn": 2}}}, f)
+        # legacy needs without chain metadata: not a chain
+        with open(os.path.join(spool_out, "bp-old.json"), "w") as f:
+            json.dump({"details": {"done": False, "needs": {"deliver": {}}}}, f)
         h = {"health": {"spool_in": spool_in, "spool_out": spool_out}}
         health = RC.compute_health(h, time.time())
         check("health: in count + waiting-on-needs only",
