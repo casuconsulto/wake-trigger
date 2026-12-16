@@ -39,6 +39,43 @@
                 "pid_file": "~/hooks/state/wake-trigger/bridge-daemon.pid",
                 "requires_file": "~/.config/bidipoqo/bridge.json"
             }
+        },
+        {
+            "chat_id": "3c375b4e-ee7f-446b-b4a9-487150683e23",
+            "health": {
+                "needs_deadline_warn_secs": 300,
+                "spool_in": "~/hooks/spool/in",
+                "spool_in_max_age_secs": 900,
+                "spool_out": "~/hooks/spool/out"
+            },
+            "id": "bownser-mention",
+            "locality": "vm",
+            "origins": [
+                "bownser-mention"
+            ],
+            "restart_budget": {
+                "max_restarts": 5,
+                "window_secs": 600
+            },
+            "state_files": [
+                "~/hooks/state/bownser-watcher/state.json"
+            ],
+            "watcher": {
+                "cmd_match": [
+                    "mention_watcher.py"
+                ],
+                "command": [
+                    "python3",
+                    "~/workspace/bownser/watcher/mention_watcher.py"
+                ],
+                "cwd": "~/workspace/bownser",
+                "env": {},
+                "log_file": "~/hooks/state/bownser-watcher/watcher.log",
+                "off_env": "BOWNSER_MENTION_WATCHER",
+                "off_file": "~/hooks/state/bownser-watcher/watcher.off",
+                "pid_file": "~/hooks/state/bownser-watcher/watcher.pid",
+                "requires_file": "~/.config/bownser-watcher/tacitus-token"
+            }
         }
     ]
 }
