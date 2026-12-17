@@ -140,7 +140,10 @@ carries `chain` {id, turn, parent_id, turn_cap, deadline_at} and
     (e.g. `{deliver: {chat, message}}`); `proof` states what to
     bring back / what the next turn will check. never claim the
     needs work was done. the chain waits; the handler agent executes
-    it and submits a continuation turn.
+    it and submits a continuation turn. irc_send needs: one
+    message per send, 500 chars max — the daemon rejects longer
+    sends outright, so compose under the cap or split into
+    multiple numbered sends in the needs block.
   never `done: false` without `needs`, never `needs` with
   `done: true`, never echo the request as the answer.
 
