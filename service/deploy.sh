@@ -29,7 +29,8 @@ echo "== rsync code =="
 rsync -az --delete \
   --exclude data/ --exclude __pycache__/ --exclude .git/ --exclude deploy.sh \
   -e "ssh -i $KEY -o StrictHostKeyChecking=accept-new" \
-  "$HERE"/app.py "$HERE"/requirements.txt "$HERE"/bidipoqo.service \
+  "$HERE"/app.py "$HERE"/passkey.py "$HERE"/requirements.txt \
+  "$HERE"/bidipoqo.service \
   "$BOX:$REMOTE"/
 
 echo "== remote setup: venv + deps =="
@@ -40,6 +41,14 @@ if [ ! -x venv/bin/python ]; then python3 -m venv venv; fi
 venv/bin/pip install -q --upgrade pip
 venv/bin/pip install -q -r requirements.txt
 openssl version
+# shared passkey registry dir (dec 17, 2026): PASSKEY_STATE in the
+# .env points at /home/ubuntu/passkeys/passkeys.json, shared with
+# the other passkey surfaces on this box and partitioned by rp_id.
+# ensure the dir exists (mode 700; the registry file itself is
+# created mode 600 by passkey.py). never touched beyond this —
+# existing enrollments in it are not ours to rewrite.
+mkdir -p /home/ubuntu/passkeys
+chmod 700 /home/ubuntu/passkeys
 REMOTE_EOF
 
 echo "== publisher key (scp, only if missing on the box) =="
@@ -78,6 +87,9 @@ lines = [
     "BIDIPOQO_BRIDGE_TOKEN=%s" % bridge,
     "BIDIPOQO_PUBLISHER_PRIVATE_KEY=%s/publisher-private.pem" % remote,
     "BIDIPOQO_PUBLIC_BASE=https://api.casuconsulto.click/bidipoqo",
+    # shared ec2 passkey registry (dec 17, 2026), partitioned by
+    # rp_id; dir ensured in the remote-setup step above.
+    "PASSKEY_STATE=/home/ubuntu/passkeys/passkeys.json",
 ]
 # passcode hash + ui secret come from the vercel project env; they are
 # supplied by the operator (as env vars to this script), never generated

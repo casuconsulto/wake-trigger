@@ -15,6 +15,20 @@ below are unchanged; the first /bidipoqo is the router mount, the
 upstash kv is replaced by a local sqlite db under the service dir.
 
   POST /api/bidipoqo/auth    — passcode -> session cookie; DELETE logs out
+  POST /api/bidipoqo/auth/passkey/login/options|finish — passkey
+       sign-in (dec 17, 2026): webauthn assertion -> the identical
+       session cookie the passcode mints. rp_id casuconsulto.click,
+       exact origin allowlist https://casuconsulto.click +
+       https://bidipoqo.casuconsulto.click, so one enrolled passkey
+       signs in on the hub page and the submission page both.
+  POST /api/bidipoqo/auth/passkey/register/options|finish — passkey
+       enrollment, gated by an active ui session at BOTH steps (the
+       passcode-minted session is the bootstrap trust root). the
+       verifier/registry is service/passkey.py, vendor-adapted from
+       casu-mcp's webauthn.py; credentials live in the shared ec2
+       registry (PASSKEY_STATE below), partitioned by rp_id. the
+       passcode stays as fallback; machine/bridge token paths are
+       untouched by all of this.
   POST /api/bidipoqo/submit  — authed. sign a freeform event, queue it
   POST /api/bidipoqo/submit-machine — machine auth (Bearer
        BIDIPOQO_SUBMIT_TOKEN, no session cookie). same signing/storage
@@ -93,6 +107,11 @@ config (env, or /home/ubuntu/bidipoqo/.env via systemd EnvironmentFile):
   BIDIPOQO_PUBLIC_BASE       — public base url for payload urls
                                (default https://api.casuconsulto.click/bidipoqo)
   BIDIPOQO_DATA_DIR          — sqlite dir (default ./data)
+  PASSKEY_STATE              — passkey credential registry json
+                               (default ./data/passkeys.json;
+                               production: the shared ec2 registry
+                               /home/ubuntu/passkeys/passkeys.json,
+                               written by deploy.sh)
   BIDIPOQO_CHAIN_TURN_CAP — default chain turn cap (default 10)
   BIDIPOQO_CHAIN_DEADLINE_SECONDS — default total chain deadline
                                (default 3600)
@@ -164,6 +183,20 @@ ALLOWED_ORIGINS = [
     "https://tunes.preview.casuconsulto.click",
 ]
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# passkey sign-in (dec 17, 2026): one rp for both pages that carry
+# the gate — the hub page and the submission subdomain are both
+# under casuconsulto.click, so a credential enrolled on either
+# signs in on both. origins are exact-match only (passkey.py
+# checks clientData origin byte-for-byte against this allowlist);
+# this is deliberately narrower than ALLOWED_ORIGINS (cors), which
+# also carries the tunes consumer.
+PASSKEY_RP_ID = "casuconsulto.click"
+PASSKEY_RP_NAME = "bidipoqo"
+PASSKEY_SURFACE = "bidipoqo"
+PASSKEY_ORIGINS = (
+    "https://casuconsulto.click",
+    "https://bidipoqo.casuconsulto.click",
+)
 
 
 def env(name, default=""):
@@ -774,6 +807,70 @@ def session_cookie_value(request, token, max_age):
     )
 
 
+def session_response(request):
+    """200 {ok, exp} + a fresh session cookie. the one minting path:
+    passcode login and passkey login both answer through here, so
+    the cookie (name, Path=/bidipoqo, 24h, HttpOnly, SameSite=Strict,
+    Secure on https) is identical whichever proof was presented."""
+    exp = int(time.time() * 1000) + SESSION_TTL_MS
+    token = sign_session(exp)
+    response = JSONResponse(status_code=200, content={"ok": True, "exp": exp})
+    response.headers["Set-Cookie"] = session_cookie_value(
+        request, token, SESSION_TTL_MS // 1000
+    )
+    return response
+
+
+# ------------------------------------------------------------------ passkey
+#
+# passkey sign-in + enrollment (dec 17, 2026). the verifier and
+# credential registry live in service/passkey.py (vendor-adapted
+# from casu-mcp's webauthn.py — see its header for provenance and
+# the exact adaptations). this layer owns only the surface rules:
+# enrollment gated by an active ui session at both steps, login
+# mints the identical session cookie as the passcode, verification
+# failures are a generic 401 (no oracle about which check failed),
+# a corrupt registry is 503 fail-closed, options endpoints are
+# rate-damped per client. the passcode path and the machine/bridge
+# token paths do not pass through here at all.
+#
+# passkey.py is imported lazily: it needs cryptography, which lives
+# in the ec2 venv (requirements.txt), not everywhere app.py is
+# imported (the vm test suite stubs fastapi and runs on system
+# python). a missing/broken cryptography therefore degrades to
+# passkey endpoints answering 503 while passcode login keeps
+# working, instead of taking the whole service down at import.
+
+_passkey_module = None
+
+
+def passkey_module():
+    """import service/passkey.py once; None when unavailable."""
+    global _passkey_module
+    if _passkey_module is None:
+        try:
+            if BASE_DIR not in sys.path:
+                sys.path.insert(0, BASE_DIR)
+            import passkey
+
+            _passkey_module = passkey
+        except Exception:
+            return None
+    return _passkey_module
+
+
+def client_ip(request):
+    """client ip for rate damping. behind caddy: the rightmost
+    X-Forwarded-For entry is the client as caddy saw it (same
+    reading as casu-mcp's deck_cards). damping is abuse control,
+    not an auth signal."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[-1].strip()
+    client = getattr(request, "client", None)
+    return client.host if client else "unknown"
+
+
 # ------------------------------------------------------------------ signing
 
 def publisher_key_path():
@@ -1035,13 +1132,114 @@ async def auth(request: Request):
         return err(400, "invalid json")
     if not passcode_matches(body.get("passcode")):
         return err(401, "unauthorized")
-    exp = int(time.time() * 1000) + SESSION_TTL_MS
-    token = sign_session(exp)
-    response = JSONResponse(status_code=200, content={"ok": True, "exp": exp})
-    response.headers["Set-Cookie"] = session_cookie_value(
-        request, token, SESSION_TTL_MS // 1000
-    )
-    return response
+    return session_response(request)
+
+
+@app.post("/api/bidipoqo/auth/passkey/login/options")
+async def passkey_login_options(request: Request):
+    """POST .../auth/passkey/login/options: webauthn request options.
+
+    unauthenticated (it is the sign-in door), rate-damped per
+    client. answers {ok, enrolled, publicKey} — enrolled tells the
+    page whether any credential exists yet, so it can say "enroll
+    one first" instead of opening an empty ceremony. the challenge
+    is single-use, 180s, bound to rp/purpose/surface in passkey.py.
+    a corrupt registry is 503, never an empty allowCredentials
+    that would read as "no passkeys enrolled".
+    """
+    passkey = passkey_module()
+    if passkey is None:
+        return err(503, "passkey unavailable")
+    if passkey.options_rate_limited(client_ip(request)):
+        return err(429, "too many attempts — wait a bit")
+    try:
+        options = passkey.request_options(PASSKEY_RP_ID, PASSKEY_SURFACE)
+        enrolled = passkey.enrolled_count(PASSKEY_RP_ID) > 0
+    except passkey.RegistryError:
+        return err(503, "passkey registry unavailable")
+    return ok({"enrolled": enrolled, "publicKey": options})
+
+
+@app.post("/api/bidipoqo/auth/passkey/login/finish")
+async def passkey_login_finish(request: Request):
+    """POST .../auth/passkey/login/finish {credential}: assertion ->
+    the identical session cookie the passcode mints (session_response).
+
+    any verification failure — wrong origin, missing user
+    verification, replayed/expired challenge, signCount clone,
+    unenrolled credential — is the same generic 401 the passcode
+    path answers, with no detail about which check failed.
+    """
+    passkey = passkey_module()
+    if passkey is None:
+        return err(503, "passkey unavailable")
+    try:
+        body = await read_json(request)
+    except Exception:
+        return err(400, "invalid json")
+    try:
+        passkey.finish_login(
+            PASSKEY_RP_ID, PASSKEY_ORIGINS, PASSKEY_SURFACE,
+            body.get("credential"))
+    except passkey.RegistryError:
+        return err(503, "passkey registry unavailable")
+    except passkey.WebAuthnError:
+        return err(401, "unauthorized")
+    return session_response(request)
+
+
+@app.post("/api/bidipoqo/auth/passkey/register/options")
+async def passkey_register_options(request: Request):
+    """POST .../auth/passkey/register/options: creation options.
+
+    gated by an active ui session (cookie or session bearer, same
+    authed_ui as submit): whoever holds a session — minted by the
+    passcode, or by an already-enrolled passkey — may enroll
+    another. rate-damped like login options.
+    """
+    if not authed_ui(request):
+        return err(401, "unauthorized")
+    passkey = passkey_module()
+    if passkey is None:
+        return err(503, "passkey unavailable")
+    if passkey.options_rate_limited(client_ip(request)):
+        return err(429, "too many attempts — wait a bit")
+    try:
+        options = passkey.creation_options(
+            PASSKEY_RP_ID, PASSKEY_RP_NAME, PASSKEY_SURFACE)
+    except passkey.RegistryError:
+        return err(503, "passkey registry unavailable")
+    return ok({"publicKey": options})
+
+
+@app.post("/api/bidipoqo/auth/passkey/register/finish")
+async def passkey_register_finish(request: Request):
+    """POST .../auth/passkey/register/finish {credential}: enroll.
+
+    gated by an active ui session again — both steps, not just
+    options: a challenge issued while a session was live must not
+    become enrollable after it ends, and the gate runs before the
+    body is read so an unauthed attempt does not consume the
+    challenge. verification failures are the generic 401.
+    """
+    if not authed_ui(request):
+        return err(401, "unauthorized")
+    passkey = passkey_module()
+    if passkey is None:
+        return err(503, "passkey unavailable")
+    try:
+        body = await read_json(request)
+    except Exception:
+        return err(400, "invalid json")
+    try:
+        record = passkey.finish_enrollment(
+            PASSKEY_RP_ID, PASSKEY_ORIGINS, PASSKEY_SURFACE,
+            body.get("credential"))
+    except passkey.RegistryError:
+        return err(503, "passkey registry unavailable")
+    except passkey.WebAuthnError:
+        return err(401, "unauthorized")
+    return ok({"enrolled": True, "credential_id": record["credential_id"]})
 
 
 @app.post("/api/bidipoqo/submit")

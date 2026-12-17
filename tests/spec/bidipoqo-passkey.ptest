@@ -1,0 +1,108 @@
+subject: bidipoqo passkey sign-in + enrollment (dec 17, 2026)
+author: tacitus, derived from the settled design in the task brief
+translated: tests/test-passkey.py (standalone check() script, wake-trigger style)
+
+features captured:
+- passkey sign-in as an alternative to the passcode on the bidipoqo
+  page (hub casuconsulto.click/bidipoqo/ and bidipoqo.casuconsulto.click),
+  rp_id casuconsulto.click, exact origin allowlist
+  https://casuconsulto.click + https://bidipoqo.casuconsulto.click
+- enrollment from an active ui session (bootstrap trust root is the
+  passcode-minted session), gated at both ceremony steps
+- shared ec2 credential registry via PASSKEY_STATE
+  (default data/passkeys.json), corrupt registry fails closed 503
+- login finish mints the identical session cookie the passcode mints
+  (bidipoqo_session, Path=/bidipoqo, 24h, same attrs)
+- passcode fallback unchanged; machine/submit/bridge token paths
+  untouched
+- challenge 180s single-use surface-bound (surface=bidipoqo), user
+  verification required, resident key preferred + allowCredentials,
+  attestation none / packed-self only, signCount clone check,
+  generic 401 on verification failure, options rate damping
+
+case: enrollment options without a session are refused
+when register/options is called with no session cookie
+expect 401
+
+case: enrollment finish without a session is refused, challenge survives
+given register/options was called with a live session
+when register/finish is called with no session cookie
+expect 401, and the same credential then enrolls with the session
+
+case: enrollment options shape
+given a live session
+when register/options is called
+expect rp id casuconsulto.click, attestation none,
+  userVerification required, residentKey preferred, a challenge
+
+case: login options shape after enrollment
+given an enrolled passkey
+when login/options is called
+expect rpId casuconsulto.click, userVerification required,
+  allowCredentials contains the enrolled credential, enrolled true
+
+case: passkey login mints the same cookie as the passcode
+given an enrolled passkey
+when login/finish presents a valid assertion from
+  https://casuconsulto.click
+expect 200 and a bidipoqo_session cookie with Path=/bidipoqo,
+  Max-Age=86400, HttpOnly, SameSite=Strict, Secure on https,
+  and the token verifies as a ui session
+
+case: subdomain origin also logs in
+given an enrolled passkey
+when login/finish presents a valid assertion from
+  https://bidipoqo.casuconsulto.click
+expect 200 with the session cookie
+
+case: wrong origin refused generically
+when login/finish presents an assertion whose clientData origin is
+  https://evil.example
+expect 401 with the generic unauthorized error, no detail
+
+case: missing user verification refused
+when login/finish presents an assertion with UP but not UV
+expect 401
+
+case: replay refused
+given a login assertion that already succeeded
+when the identical assertion is presented again
+expect 401 (challenge single-use)
+
+case: signCount clone refused
+given a login that stored signCount n
+when a fresh assertion presents signCount <= n
+expect 401
+
+case: expired challenge refused
+given a login challenge older than 180s
+when login/finish presents its assertion
+expect 401
+
+case: login challenge cannot enroll
+given a challenge issued by login/options
+when register/finish presents an attestation over it (with session)
+expect 401 (purpose/surface binding)
+
+case: packed self-attestation enrolls
+given a live session and an authenticator answering packed-self
+when register/finish presents it
+expect 200 enrolled
+
+case: corrupt registry fails closed, passcode unaffected
+given PASSKEY_STATE holds non-json
+when login/options is called
+expect 503
+when the passcode login is called
+expect 200 with the session cookie
+
+case: options rate damping
+when login/options is called more than 60 times in a minute from
+  one client
+expect 429
+
+case: passcode fallback unchanged
+when auth is called with the wrong passcode
+expect 401
+when auth is called with the right passcode
+expect 200 with the session cookie
