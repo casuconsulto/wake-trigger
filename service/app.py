@@ -183,20 +183,25 @@ ALLOWED_ORIGINS = [
     "https://tunes.preview.casuconsulto.click",
 ]
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# passkey sign-in (dec 17, 2026): one rp for both pages that carry
-# the gate — the hub page and the submission subdomain are both
-# under casuconsulto.click, so a credential enrolled on either
-# signs in on both. origins are exact-match only (passkey.py
-# checks clientData origin byte-for-byte against this allowlist);
-# this is deliberately narrower than ALLOWED_ORIGINS (cors), which
-# also carries the tunes consumer.
-PASSKEY_RP_ID = "casuconsulto.click"
+# passkey sign-in: per-host rp (oz dec 22 ruling, audit dec 24).
+# hub page rp is apex (it IS the apex host); bidipoqo subdomain
+# rp is bidipoqo.casuconsulto.click. enroll per host used.
+# origins exact-match only, narrower than ALLOWED_ORIGINS.
 PASSKEY_RP_NAME = "bidipoqo"
 PASSKEY_SURFACE = "bidipoqo"
 PASSKEY_ORIGINS = (
     "https://casuconsulto.click",
     "https://bidipoqo.casuconsulto.click",
 )
+
+
+def passkey_origin(request):
+    origin = request.headers.get("origin", "")
+    return origin if origin in PASSKEY_ORIGINS else None
+
+
+def passkey_rp_id(origin):
+    return origin.removeprefix("https://")
 
 
 def env(name, default=""):
@@ -1152,9 +1157,13 @@ async def passkey_login_options(request: Request):
         return err(503, "passkey unavailable")
     if passkey.options_rate_limited(client_ip(request)):
         return err(429, "too many attempts — wait a bit")
+    origin = passkey_origin(request)
+    if origin is None:
+        return err(403, "origin not allowed")
     try:
-        options = passkey.request_options(PASSKEY_RP_ID, PASSKEY_SURFACE)
-        enrolled = passkey.enrolled_count(PASSKEY_RP_ID) > 0
+        rp_id = passkey_rp_id(origin)
+        options = passkey.request_options(rp_id, PASSKEY_SURFACE)
+        enrolled = passkey.enrolled_count(rp_id) > 0
     except passkey.RegistryError:
         return err(503, "passkey registry unavailable")
     return ok({"enrolled": enrolled, "publicKey": options})
@@ -1178,8 +1187,11 @@ async def passkey_login_finish(request: Request):
     except Exception:
         return err(400, "invalid json")
     try:
+        origin = passkey_origin(request)
+        if origin is None:
+            return err(401, "unauthorized")
         passkey.finish_login(
-            PASSKEY_RP_ID, PASSKEY_ORIGINS, PASSKEY_SURFACE,
+            passkey_rp_id(origin), (origin,), PASSKEY_SURFACE,
             body.get("credential"))
     except passkey.RegistryError:
         return err(503, "passkey registry unavailable")
@@ -1205,8 +1217,11 @@ async def passkey_register_options(request: Request):
     if passkey.options_rate_limited(client_ip(request)):
         return err(429, "too many attempts — wait a bit")
     try:
+        origin = passkey_origin(request)
+        if origin is None:
+            return err(403, "origin not allowed")
         options = passkey.creation_options(
-            PASSKEY_RP_ID, PASSKEY_RP_NAME, PASSKEY_SURFACE)
+            passkey_rp_id(origin), PASSKEY_RP_NAME, PASSKEY_SURFACE)
     except passkey.RegistryError:
         return err(503, "passkey registry unavailable")
     return ok({"publicKey": options})
@@ -1232,8 +1247,11 @@ async def passkey_register_finish(request: Request):
     except Exception:
         return err(400, "invalid json")
     try:
+        origin = passkey_origin(request)
+        if origin is None:
+            return err(401, "unauthorized")
         record = passkey.finish_enrollment(
-            PASSKEY_RP_ID, PASSKEY_ORIGINS, PASSKEY_SURFACE,
+            passkey_rp_id(origin), (origin,), PASSKEY_SURFACE,
             body.get("credential"))
     except passkey.RegistryError:
         return err(503, "passkey registry unavailable")
