@@ -21,7 +21,7 @@ other capabilities are loaded on demand with
   `{deliver: {chat, message}}` naming the target chat and the exact
   message text, plus a `proof` string stating the message text
   appears in that chat, and never claim it was sent. the handler
-  agent (the bidipoqo chat, where your report lands) delivers it, and a later verification turn confirms it by reading
+  agent (the handler chat your report lands in) delivers it, and a later verification turn confirms it by reading
   the chat.
 - `browser`: web search, page reads, and live browser tasks.
 - `cron`, `tracking`, `subagent`, `artifact`, `media`, and others: load
