@@ -316,8 +316,11 @@ shipped shape:
   wake lands in the owning chat by construction.
 - worker prompt: claimed file located via
   `~/hooks/spool/*/processing/<id>.json`; result to that handler's
-  `out/`, rejection to its `rejected/`. the api manifest still
-  names the flat out path; the prompt's handler-dir rule wins.
+  `out/`, rejection to its `rejected/`. api manifest outputs name
+  the handler dir too (dec 28 follow-up: service routing table
+  mirrors the registry origins, `BIDIPOQO_HANDLER_ORIGINS` merges
+  over defaults; deployed surgically to ec2 without the undeployed
+  passkey code, whose prod flip remains oz's call).
 - migration: flat `spool/{in,processing,out,rejected}` moved to
   `spool/bidipoqo/*`, `archive/` moved with it to
   `spool/bidipoqo/archive/`. rollback is the reverse move plus
