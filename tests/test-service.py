@@ -143,6 +143,25 @@ def main():
 
         machine = {"Authorization": "Bearer " + MACHINE_TOKEN}
 
+        # handler routing (phase 2 partition b): manifest outputs name
+        # the per-handler spool dir; specific origin wins, rest default.
+        check("handler: pair-terminal routes to pair dir",
+              app.handler_for_origin("pair-terminal") == "pair-terminal")
+        check("handler: bownser-mention routes to its dir",
+              app.handler_for_origin("bownser-mention") == "bownser-mention")
+        check("handler: unknown origin defaults",
+              app.handler_for_origin("hardchats") == "bidipoqo")
+        check("handler: absent origin defaults",
+              app.handler_for_origin(None) == "bidipoqo")
+        os.environ["BIDIPOQO_HANDLER_ORIGINS"] = json.dumps(
+            {"hardchats": "hardchats", "bad": "../escape"})
+        check("handler: env table merges over defaults",
+              app.handler_for_origin("hardchats") == "hardchats"
+              and app.handler_for_origin("pair-terminal") == "pair-terminal")
+        check("handler: malformed env handler refused",
+              app.handler_for_origin("bad") == "bidipoqo")
+        del os.environ["BIDIPOQO_HANDLER_ORIGINS"]
+
         # no result stored yet: machine bearer polls pending
         resp = call(headers=machine)
         check(

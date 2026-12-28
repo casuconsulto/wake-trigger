@@ -118,6 +118,13 @@ config (env, or /home/ubuntu/bidipoqo/.env via systemd EnvironmentFile):
   BIDIPOQO_CHAIN_ORIGIN_POLICY — json per-origin overrides, e.g.
                                {"hardchats": {"turn_cap": 3,
                                "deadline_seconds": 900}}
+  BIDIPOQO_HANDLER_ORIGINS   — json {origin: handler} merged over the
+                               built-in routing table, so manifest
+                               outputs name ~/hooks/spool/<handler>/out/
+                               (phase 2 partition b; mirrors the vm
+                               hooks/handlers.json origins)
+  BIDIPOQO_DEFAULT_HANDLER   — handler for unrouted origins
+                               (default bidipoqo)
   BIDIPOQO_HOST / BIDIPOQO_PORT — bind (default 127.0.0.1:8004;
   caddy terminates tls on public :443 and proxies to :8004 — the
   two ports must differ, see bidipoqo.service)
@@ -303,6 +310,43 @@ def clean_origin(value):
     if isinstance(value, str) and ORIGIN_RE.match(value):
         return value
     return False
+
+
+# handler routing (phase 2 partition b, dec 28, 2026): the spool is
+# per-handler, ~/hooks/spool/<handler>/out/<id>.json, and the signed
+# manifest outputs name the handler dir the bridge will route the
+# job into. origin -> handler mirrors hooks/handlers.json on the vm
+# (specific origin wins, "*" default); the service cannot read that
+# registry from ec2, so the table lives here as config:
+# BIDIPOQO_HANDLER_ORIGINS json {origin: handler} merges over these
+# defaults, BIDIPOQO_DEFAULT_HANDLER renames the default.
+DEFAULT_HANDLER = "bidipoqo"
+DEFAULT_HANDLER_ORIGINS = {
+    "bownser-mention": "bownser-mention",
+    "pair-terminal": "pair-terminal",
+}
+HANDLER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def handler_for_origin(origin):
+    """handler whose spool dir a job with this origin routes into."""
+    table = dict(DEFAULT_HANDLER_ORIGINS)
+    raw = env("BIDIPOQO_HANDLER_ORIGINS")
+    if raw:
+        try:
+            extra = json.loads(raw)
+        except Exception:
+            extra = None
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                if isinstance(key, str) and isinstance(value, str) \
+                        and HANDLER_RE.match(value):
+                    table[key] = value
+    handler = table.get(origin) if origin else None
+    if handler and HANDLER_RE.match(handler):
+        return handler
+    default = env("BIDIPOQO_DEFAULT_HANDLER", DEFAULT_HANDLER)
+    return default if HANDLER_RE.match(default) else DEFAULT_HANDLER
 
 
 def valid_chain(value):
@@ -1359,7 +1403,8 @@ def store_event(text, origin=None, policy=None):
              "deadline_at": deadline_at}
     manifest = {
         "inputs": [payload_url],
-        "outputs": ["~/hooks/spool/out/%s.json" % event_id],
+        "outputs": ["~/hooks/spool/%s/out/%s.json"
+                    % (handler_for_origin(origin), event_id)],
         "chain": chain,
     }
     if origin is not None:
