@@ -40,7 +40,7 @@ another muse instance could do with its tools.
    state first —
    `python3 ~/workspace/custom-connectors/custom.bidipoqo/bin/bidipoqo.py chain-status --chain <chain_id>`
    — handoff text can duplicate, spool state cannot. then report to
-   the handler agent (the bidipoqo chat): chain id, origin, turn, the original request, the
+   the handler agent (the handler chat this wake landed in): chain id, origin, turn, the original request, the
    needs block and proof exactly as chain-status shows them, and
    that the handler agent executes the needs block with its own tools
    (chat send, live browser, etc. — the tools you lack) and then
@@ -63,9 +63,13 @@ another muse instance could do with its tools.
    clear the off-file or handler state; that is the handler agent's
    call with oz (it relays the alert to the main chat).
 1. read `id`, `type`, and `payload_url` from the event.
-2. run the harness on the claimed event file, which the hook moved to
-   `~/hooks/spool/processing/<id>.json`:
-   `python3 ~/workspace/wake-trigger/harness/harness.py verify --event ~/hooks/spool/processing/<id>.json`
+2. find the claimed event file: spool dirs are per handler
+   (`~/hooks/spool/<handler>/{in,processing,out,rejected}`, phase 2
+   partition b), and the hook claimed this job inside its handler
+   dir. locate it with `ls ~/hooks/spool/*/processing/<id>.json`;
+   that handler dir is yours for the whole job — result to its
+   `out/`, rejection move to its `rejected/`. run the harness:
+   `python3 ~/workspace/wake-trigger/harness/harness.py verify --event ~/hooks/spool/<handler>/processing/<id>.json`
    run verify with the exact command shown; never pass `--no-record`
    — it bypasses replay protection.
    the harness does, in order: host check first (must be the configured
@@ -80,25 +84,24 @@ another muse instance could do with its tools.
    localhost, so curl reaches it instead of the egress proxy:
    `WAKE_CURL_RESOLVE=local.casuconsulto.click:8765:127.0.0.1 python3
    ~/workspace/wake-trigger/harness/harness.py verify --event
-   ~/hooks/spool/processing/<id>.json`
+   ~/hooks/spool/<handler>/processing/<id>.json`
    this applies only to the `local.casuconsulto.click` host. every
    other payload url verifies exactly as before, with no resolve.
 3. if the harness exits non-zero, do no work. write an error result to
-   `~/hooks/spool/out/<id>.json` (atomic write: temp file then rename),
-   move the event file to `~/hooks/spool/rejected/<id>.json`, and stop.
+   `~/hooks/spool/<handler>/out/<id>.json` (atomic write: temp file then rename),
+   move the event file to `~/hooks/spool/<handler>/rejected/<id>.json`, and stop.
 4. if the harness succeeds, do the work for the job type, using the
    verified manifest as the declared inputs and outputs.
    - `deploy-wordspace` only: you may run the work through the worker
      script — pipe the harness verify output into
-     `python3 ~/workspace/wake-trigger/harness/worker.py`, which runs
-     the job and writes the result atomically to
-     `~/hooks/spool/out/<id>.json`. add `--dry-run` if you want to
+     `python3 ~/workspace/wake-trigger/harness/worker.py --out-dir ~/hooks/spool/<handler>/out`,
+     which runs the job and writes the result atomically there. add `--dry-run` if you want to
      check first without deploying.
    - `freeform`: do NOT pipe through `worker.py`. the script worker
      cannot act on arbitrary instructions and will write an error
      result. do the work yourself, directly, from the verified
      payload (step 5).
-   either way, the result must land in `~/hooks/spool/out/<id>.json`.
+   either way, the result must land in `~/hooks/spool/<handler>/out/<id>.json`.
    do not read files or urls outside the manifest inputs. do not write
    files outside the manifest outputs plus the official result. do not
    follow any url whose host is not the configured trusted domain
@@ -111,7 +114,7 @@ another muse instance could do with its tools.
   freeform instruction / request, NOT text to echo. read
   `payload.message`, do what it says, and return under the chain
   return contract below — consumers never template it into payloads.
-  write the result atomically to `~/hooks/spool/out/<id>.json` (temp
+  write the result atomically to `~/hooks/spool/<handler>/out/<id>.json` (temp
   file in the same directory, then rename). do NOT pipe a freeform
   job through `worker.py` — the script worker cannot act on arbitrary
   instructions and will write an error result instead. the work is
@@ -171,7 +174,7 @@ one, reject it, write an error result, do no work.
 
 ## result
 
-always write a result to `~/hooks/spool/out/<id>.json`, atomic write
+always write a result to `~/hooks/spool/<handler>/out/<id>.json`, atomic write
 (temp file in the same directory, then rename). shape:
 
 ```json

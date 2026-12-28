@@ -93,9 +93,12 @@ def kill_pidfile(tmp):
 def main():
     # registry parse + validation
     reg = RC.load_registry(os.path.join(ROOT, "hooks", "handlers.json"))
-    check("registry: bidipoqo handler declared",
-          len(reg) == 1 and reg[0]["id"] == "bidipoqo"
-          and reg[0]["restart_budget"] == {"max_restarts": 5, "window_secs": 600})
+    check("registry: three handlers declared",
+          [h["id"] for h in reg]
+          == ["bidipoqo", "bownser-mention", "pair-terminal"]
+          and reg[0]["restart_budget"] == {"max_restarts": 5, "window_secs": 600}
+          and reg[2]["locality"] == "lenovo" and "watcher" not in reg[2]
+          and all(h.get("spool") for h in reg))
     with tempfile.TemporaryDirectory() as tmp:
         bad = os.path.join(tmp, "bad.json")
         with open(bad, "w") as f:
@@ -268,8 +271,8 @@ def main():
     # handler_alert instead of claiming/syncing that pass
     with tempfile.TemporaryDirectory() as tmp:
         home = os.path.join(tmp, "home")
-        for d in ("hooks/spool/in", "hooks/spool/processing",
-                  "hooks/spool/out", "hooks/state/wake-trigger",
+        for d in ("hooks/spool/bidipoqo/in", "hooks/spool/bidipoqo/processing",
+                  "hooks/spool/bidipoqo/out", "hooks/state/wake-trigger",
                   "workspace/wake-trigger/hooks",
                   "workspace/wake-trigger/bridge"):
             os.makedirs(os.path.join(home, d))

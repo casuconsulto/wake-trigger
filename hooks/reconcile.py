@@ -75,7 +75,8 @@ def load_registry(path):
         if not isinstance(h, dict) or not h.get("id"):
             raise ValueError("registry: handler missing id")
         w = h.get("watcher") or {}
-        if not w.get("command") or not w.get("pid_file"):
+        if h.get("locality", "vm") == "vm" and (
+                not w.get("command") or not w.get("pid_file")):
             raise ValueError("registry: %s watcher needs command + pid_file" % h["id"])
     return handlers
 
@@ -184,13 +185,16 @@ def compute_health(handler, now):
     deadline — never raw spool age."""
     health = handler.get("health") or {}
     result = {"checked_at": now}
-    spool_in = expand(health.get("spool_in"))
+    spool_base = expand(handler.get("spool"))
+    spool_in = expand(health.get("spool_in")) or (
+        os.path.join(spool_base, "in") if spool_base else "")
     if spool_in and os.path.isdir(spool_in):
         ages = [now - os.path.getmtime(p)
                 for p in glob.glob(os.path.join(spool_in, "*.json"))]
         result["spool_in_count"] = len(ages)
         result["spool_in_oldest_age_secs"] = round(max(ages), 1) if ages else None
-    spool_out = expand(health.get("spool_out"))
+    spool_out = expand(health.get("spool_out")) or (
+        os.path.join(spool_base, "out") if spool_base else "")
     if spool_out and os.path.isdir(spool_out):
         # latest turn per chain decides: a turn-1 needs result whose
         # chain later completed is history, not waiting. legacy
@@ -225,9 +229,20 @@ def reconcile_handler(handler, state_dir, wait_deadline, dry_run, now):
     """returns (healthy, alert_payload_or_None)."""
     watcher = handler.get("watcher") or {}
     handler_id = handler["id"]
-    if handler.get("locality", "vm") != "vm":
-        # declared but not ours to start (phase 2: lenovo watcher).
-        # unreachable-is-normal: never burn budget or alert here.
+    if handler.get("locality", "vm") != "vm" or not watcher:
+        # phase 2: pair-terminal lives on the lenovo, ensure is
+        # owned lenovo-side. unreachable-is-normal: no restart
+        # budget burn, no alert; health (in/ age, waiting-on-needs)
+        # is computed log-only like every handler's.
+        if not dry_run:
+            state = load_state(state_dir, handler_id)
+            last_health = (state.get("health") or {}).get("checked_at", 0)
+            if now - last_health >= HEALTH_INTERVAL_SECS:
+                try:
+                    state["health"] = compute_health(handler, now)
+                    save_state(state_dir, handler_id, state)
+                except Exception:
+                    pass
         return False, None
     state = load_state(state_dir, handler_id)
 

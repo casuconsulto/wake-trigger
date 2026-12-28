@@ -43,13 +43,14 @@ def iso(dt):
 class Sandbox:
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix="chain-scan-test-")
-        for name in ("in", "out", "processing", "rejected"):
-            os.makedirs(os.path.join(self.dir, "spool", name))
+        for handler in ("bidipoqo", "pair-terminal"):
+            for name in ("in", "out", "processing", "rejected"):
+                os.makedirs(os.path.join(self.dir, "spool", handler, name))
         CS.SPOOL = os.path.join(self.dir, "spool")
         CS.STATE = os.path.join(self.dir, "state", "chain-needs-notified")
 
     def write(self, spool, job_id, obj):
-        with open(os.path.join(self.dir, "spool", spool, job_id + ".json"),
+        with open(os.path.join(self.dir, "spool", "bidipoqo", spool, job_id + ".json"),
                   "w", encoding="utf-8") as f:
             json.dump(obj, f)
 
@@ -166,6 +167,34 @@ def main():
     # empty spool silent
     sb = Sandbox()
     check("empty spool silent", CS.scan() is None)
+
+    # phase 2 ownership: pair-terminal needs invisible to bidipoqo
+    # handler set, visible to pair handler set
+    sb = Sandbox()
+    now = datetime.now(timezone.utc)
+    cid = "bp-20261212-000000-bbbbbb"
+    meta = {"id": cid, "turn": 1, "parent_id": None, "turn_cap": 10,
+            "started_at": iso(now),
+            "deadline_at": iso(now + timedelta(hours=1))}
+    for spool, obj in (
+            ("processing", {"id": cid, "type": "freeform", "manifest": {
+                "origin": "pair-terminal", "chain": meta}}),
+            ("out", {"id": cid, "status": "ok", "summary": "s",
+                     "finished_at": iso(now),
+                     "details": {"done": False, "origin": "pair-terminal",
+                                 "chain": meta, "request": "r",
+                                 "needs": {"x": 1}, "proof": "p"}})):
+        with open(os.path.join(sb.dir, "spool", "pair-terminal", spool,
+                               cid + ".json"), "w") as f:
+            json.dump(obj, f)
+    CS.HANDLER_IDS = ["bidipoqo", "bownser-mention"]
+    check("ownership: pair needs not scanned by bidipoqo hook",
+          CS.scan() is None)
+    CS.HANDLER_IDS = ["pair-terminal"]
+    payload = CS.scan()
+    check("ownership: pair needs scanned by pair hook",
+          payload and payload["chain_id"] == cid)
+    CS.HANDLER_IDS = []
 
     print("\n%d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0

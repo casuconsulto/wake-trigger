@@ -3,8 +3,8 @@
 #
 # detects work for the worker: chain turns waiting on needs (or
 # failed by cap/deadline) found by chain-scan, and signed events in
-# ~/hooks/spool/in/. claims a job by moving it to
-# ~/hooks/spool/processing/ so it can't double-fire, then wakes the
+# ~/hooks/spool/<handler>/in/. claims a job by moving it to
+# ~/hooks/spool/<handler>/processing/ so it can't double-fire, then wakes the
 # worker with the event as payload. chain needs wake once per
 # chain+turn with the needs block + chain context, so the main
 # agent can execute the needs block and submit a continuation. if
@@ -62,14 +62,23 @@
 set -euo pipefail
 source "$HATCH_HOOK_RUNTIME"
 
-SPOOL_IN="$HOME/hooks/spool/in"
-SPOOL_OUT="$HOME/hooks/spool/out"
-PROCESSING="$HOME/hooks/spool/processing"
+# phase 2 partition b: per-handler spool dirs, hook is per chat.
+# WAKE_HOOK_HANDLERS = comma list this hook claims for (default the
+# bidipoqo chat's handlers); WAKE_HOOK_OWNER=0 for the pair hook,
+# which claims + chain-scans only (reconciler + bridge sync have
+# exactly one owner, the bidipoqo hook).
+SPOOL_ROOT="${WAKE_SPOOL_ROOT:-$HOME/hooks/spool}"
+HOOK_HANDLERS="${WAKE_HOOK_HANDLERS:-bidipoqo,bownser-mention}"
+HOOK_OWNER="${WAKE_HOOK_OWNER:-1}"
+export WAKE_HOOK_HANDLERS="$HOOK_HANDLERS"
 STATE_DIR="$HOME/hooks/state/wake-trigger"
 LAST_SYNC_FILE="$STATE_DIR/bridge-last-sync"
 BRIDGE_PY="$HOME/workspace/wake-trigger/bridge/bridge.py"
 RECONCILE_PY="$HOME/workspace/wake-trigger/hooks/reconcile.py"
-mkdir -p "$SPOOL_IN" "$SPOOL_OUT" "$PROCESSING"
+IFS=',' read -ra HANDLER_LIST <<< "$HOOK_HANDLERS"
+for h in "${HANDLER_LIST[@]}"; do
+  mkdir -p "$SPOOL_ROOT/$h/in" "$SPOOL_ROOT/$h/out" "$SPOOL_ROOT/$h/processing"
+done
 
 BLOCK_SECONDS="${WAKE_POLL_BLOCK_SECONDS:-240}"
 PASS_SECONDS="${WAKE_POLL_PASS_SECONDS:-2}"
@@ -87,8 +96,18 @@ daemon_healthy=0
 # updated result (a chain turn landing in needs) without running
 # chain-scan four times a second.
 spool_out_sig() {
-  find "$SPOOL_OUT" -maxdepth 1 -name '*.json' -type f \
-    -printf '%f %T@\n' 2>/dev/null | sort | cksum
+  local dirs=() h
+  for h in "${HANDLER_LIST[@]}"; do dirs+=("$SPOOL_ROOT/$h/out"); done
+  find "${dirs[@]}" -maxdepth 1 -name '*.json' -type f \
+    -printf '%p %T@\n' 2>/dev/null | sort | cksum
+}
+
+spool_in_present() {
+  local h
+  for h in "${HANDLER_LIST[@]}"; do
+    compgen -G "$SPOOL_ROOT/$h/in/*.json" >/dev/null && return 0
+  done
+  return 1
 }
 
 # reconcile declared handlers (phase 0: bridge daemon). the
@@ -140,15 +159,18 @@ maybe_sync() {
 # claim the oldest spool job and wake. returns 1 when spool/in is
 # empty (or the claim raced away); exits the script on wake/silent.
 try_claim() {
-  local oldest=""
-  oldest="$(find "$SPOOL_IN" -maxdepth 1 -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | head -n 1 | cut -d' ' -f2- || true)"
+  local oldest="" dirs=() h
+  for h in "${HANDLER_LIST[@]}"; do dirs+=("$SPOOL_ROOT/$h/in"); done
+  oldest="$(find "${dirs[@]}" -maxdepth 1 -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | head -n 1 | cut -d' ' -f2- || true)"
   if [ -z "$oldest" ]; then
     return 1
   fi
 
   local id dest payload
   id="$(basename "$oldest" .json)"
-  dest="$PROCESSING/$id.json"
+  # claim stays inside the handler dir it came from
+  dest="$(dirname "$(dirname "$oldest")")/processing/$id.json"
+  mkdir -p "$(dirname "$dest")"
 
   # dry runs must not consume a job: report, move nothing.
   if [ "${HATCH_HOOK_DRY_RUN:-0}" = "1" ]; then
@@ -171,7 +193,7 @@ try_claim() {
 # conditional reconciliation sync, then one more claim check so a
 # sync-pulled event is claimed this pass, not the next.
 pass() {
-  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && [ "$HOOK_OWNER" = "1" ]; then
     supervisor_check
   fi
 
@@ -194,7 +216,7 @@ pass() {
 
   try_claim || true
 
-  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ] && [ "$HOOK_OWNER" = "1" ]; then
     maybe_sync
     try_claim || true
   fi
@@ -216,7 +238,7 @@ while [ $((SECONDS - start)) -lt "$BLOCK_SECONDS" ]; do
   pass || true
   ticks=$((PASS_SECONDS * 4))
   while [ "$ticks" -gt 0 ]; do
-    if compgen -G "$SPOOL_IN/*.json" >/dev/null \
+    if spool_in_present \
        || [ "$(spool_out_sig)" != "$out_sig" ]; then
       break
     fi

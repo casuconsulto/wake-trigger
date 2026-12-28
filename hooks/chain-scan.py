@@ -26,9 +26,24 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-SPOOL = os.environ.get("CHAIN_SCAN_SPOOL") or os.path.expanduser("~/hooks/spool")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import spool_layout  # noqa: E402
+
+# phase 2 partition b: scan only this hook's handlers' dirs
+# (WAKE_HOOK_HANDLERS, comma list; unset = all), dedupe state per
+# handler set so two hooks never share a notified file.
+SPOOL = os.environ.get("CHAIN_SCAN_SPOOL") or spool_layout.spool_root()
+HANDLER_IDS = [h.strip() for h in
+               os.environ.get("WAKE_HOOK_HANDLERS", "").split(",") if h.strip()]
 STATE = os.environ.get("CHAIN_SCAN_STATE") or os.path.expanduser(
-    "~/hooks/state/wake-trigger/chain-needs-notified")
+    "~/hooks/state/wake-trigger/chain-needs-notified"
+    + ("-" + "-".join(HANDLER_IDS) if HANDLER_IDS else ""))
+
+
+def _dirs(kind):
+    os.environ["WAKE_SPOOL_ROOT"] = SPOOL
+    return spool_layout.kind_dirs(kind, handler_ids=HANDLER_IDS or None,
+                                  include_legacy=not HANDLER_IDS)
 STALE_AFTER = timedelta(hours=2)
 
 
@@ -69,8 +84,8 @@ def signed_event_matches(job_id, chain_id, turn):
     result to a real signed turn. legacy turn 1 has no manifest.chain:
     its event id is the chain id.
     """
-    for spool in ("processing", "rejected"):
-        event = read_json(os.path.join(SPOOL, spool, job_id + ".json"))
+    for directory in _dirs("processing") + _dirs("rejected"):
+        event = read_json(os.path.join(directory, job_id + ".json"))
         if not isinstance(event, dict):
             continue
         manifest = event.get("manifest") or {}
@@ -83,33 +98,34 @@ def signed_event_matches(job_id, chain_id, turn):
 
 def continuation_exists(chain_id, turn):
     """true iff a later turn already exists (main agent already acted)."""
-    for spool in ("in", "processing", "rejected"):
+    for directory in _dirs("in") + _dirs("processing") + _dirs("rejected"):
         try:
-            names = os.listdir(os.path.join(SPOOL, spool))
+            names = os.listdir(directory)
         except OSError:
             continue
         for name in names:
             if not name.endswith(".json"):
                 continue
-            event = read_json(os.path.join(SPOOL, spool, name))
+            event = read_json(os.path.join(directory, name))
             chain = ((event or {}).get("manifest") or {}).get("chain")
             if (isinstance(chain, dict) and chain.get("id") == chain_id
                     and isinstance(chain.get("turn"), int)
                     and chain["turn"] > turn):
                 return True
-    try:
-        names = os.listdir(os.path.join(SPOOL, "out"))
-    except OSError:
-        names = []
-    for name in names:
-        if not name.endswith(".json"):
-            continue
-        result = read_json(os.path.join(SPOOL, "out", name))
-        chain = ((result or {}).get("details") or {}).get("chain")
-        if (isinstance(chain, dict) and chain.get("id") == chain_id
-                and isinstance(chain.get("turn"), int)
-                and chain["turn"] > turn):
-            return True
+    for directory in _dirs("out"):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            result = read_json(os.path.join(directory, name))
+            chain = ((result or {}).get("details") or {}).get("chain")
+            if (isinstance(chain, dict) and chain.get("id") == chain_id
+                    and isinstance(chain.get("turn"), int)
+                    and chain["turn"] > turn):
+                return True
     return False
 
 
@@ -117,13 +133,19 @@ def scan(now=None):
     """oldest un-notified needs/failed payload, or None."""
     now = now or datetime.now(timezone.utc)
     notified = load_notified()
-    out_dir = os.path.join(SPOOL, "out")
-    try:
-        names = sorted(os.listdir(out_dir),
-                       key=lambda n: os.path.getmtime(os.path.join(out_dir, n)))
-    except OSError:
-        return None
-    for name in names:
+    files = []
+    for out_dir in _dirs("out"):
+        try:
+            files += [(out_dir, n) for n in os.listdir(out_dir)]
+        except OSError:
+            continue
+    files.sort(key=lambda dn: os.path.getmtime(os.path.join(*dn))
+               if os.path.exists(os.path.join(*dn)) else 0)
+    seen = set()
+    for out_dir, name in files:
+        if name in seen:
+            continue
+        seen.add(name)
         if not name.endswith(".json") or ".tmp." in name:
             continue
         result = read_json(os.path.join(out_dir, name))

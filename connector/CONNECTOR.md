@@ -2,8 +2,8 @@
 
 - `custom.bidipoqo` connects muse to the bidipoqo wake system as a
   direct local publisher. it signs freeform events with the vm's
-  publisher key and writes them straight into `~/hooks/spool/in/`,
-  then reads results from `~/hooks/spool/out/`. no credential flow,
+  publisher key and writes them straight into `~/hooks/spool/<handler>/in/`,
+  then reads results from `~/hooks/spool/<handler>/out/`. no credential flow,
   no api submit, no passcode: the passcode gates the web interface
   only, not the main agent.
 
@@ -61,7 +61,7 @@
   exactly like web results: the api `/result` endpoint stores by id
   without requiring a prior event. no bridge change was needed.
 - the manifest mirrors the api's: `{"inputs": [payload_url],
-  "outputs": ["~/hooks/spool/out/<id>.json"]}`.
+  "outputs": ["~/hooks/spool/<handler>/out/<id>.json"]}`.
 
 ## connect
 
@@ -127,7 +127,7 @@ python3 ~/workspace/custom-connectors/custom.bidipoqo/bin/bidipoqo.py submit --t
 
 - a good call prints `{"id": "bp-...", "payload_url": "http://local.casuconsulto.click:8765/payload/bp-....json"}`.
   the hook picks the event up within ~5s and the result lands in
-  `~/hooks/spool/out/<id>.json`.
+  `~/hooks/spool/<handler>/out/<id>.json`.
 
 - verified live on 2026-12-09T19:24Z: submit
   `bp-20261209-192417-19c406` returned status `ok` with summary
@@ -291,8 +291,8 @@ curl -s http://127.0.0.1:8765/health
 
 - a `wait` that times out with status `pending` means the worker
   has not finished. check `result --id` again, then look at
-  `~/hooks/spool/processing/<id>.json` (claimed, running) or
-  `~/hooks/spool/rejected/<id>.json` (worker refused it). the hook
+  `~/hooks/spool/<handler>/processing/<id>.json` (claimed, running) or
+  `~/hooks/spool/<handler>/rejected/<id>.json` (worker refused it). the hook
   log at `~/hooks/logs/wake-spool.jsonl` shows recent polls.
 
 - a result with status `error` carries the failure reason in

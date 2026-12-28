@@ -11,9 +11,9 @@ agent. instead it publishes the way the repo's own tooling does:
      local.casuconsulto.click to it with WAKE_CURL_RESOLVE)
   3. sign the event with the repo harness sign cli, by path only —
      this helper never reads the private key itself — and write the
-     signed event straight into ~/hooks/spool/in/
+     signed event straight into ~/hooks/spool/<handler>/in/
   4. the hook picks it up within ~5s, the worker verifies and runs it,
-     and the result lands in ~/hooks/spool/out/<id>.json
+     and the result lands in ~/hooks/spool/<handler>/out/<id>.json
 
 the payload url is http://local.casuconsulto.click:8765/payload/<id>.json.
 the host ends with the trusted domain, so the harness host check
@@ -78,10 +78,26 @@ BASE_URL = "https://api.casuconsulto.click/bidipoqo"
 HARNESS = os.path.expanduser("~/workspace/wake-trigger/harness/harness.py")
 SERVER = os.path.expanduser("~/workspace/custom-connectors/custom.bidipoqo/bin/payload_server.py")
 PAYLOAD_DIR = os.path.expanduser("~/hooks/payloads")
-SPOOL_IN = os.path.expanduser("~/hooks/spool/in")
-SPOOL_OUT = os.path.expanduser("~/hooks/spool/out")
-SPOOL_PROCESSING = os.path.expanduser("~/hooks/spool/processing")
-SPOOL_REJECTED = os.path.expanduser("~/hooks/spool/rejected")
+# per-handler spool dirs (phase 2 partition b): submit routes by
+# origin via the registry; lookups search every handler dir.
+sys.path.insert(0, os.path.expanduser("~/workspace/wake-trigger/hooks"))
+import spool_layout  # noqa: E402
+
+SPOOL_ROOT = spool_layout.spool_root()
+
+
+def _kind_dirs(kind):
+    if SPOOL_ROOT != spool_layout.spool_root():
+        os.environ["WAKE_SPOOL_ROOT"] = SPOOL_ROOT
+    return spool_layout.kind_dirs(kind, include_legacy=True)
+
+
+def _handler_dirs(origin):
+    if SPOOL_ROOT != spool_layout.spool_root():
+        os.environ["WAKE_SPOOL_ROOT"] = SPOOL_ROOT
+    handler = spool_layout.handler_for_origin(origin)
+    return (spool_layout.kind_dir(handler, "in"),
+            spool_layout.kind_dir(handler, "out"))
 CONFIG_PATH = os.path.expanduser("~/.config/wake-trigger/config.json")
 STATE_DIR = os.path.expanduser("~/hooks/state/wake-trigger")
 SERVER_PORT = 8765
@@ -329,7 +345,8 @@ def scan_chain(chain_id):
                                          "event": None, "result": None,
                                          "chain": None, "origin": None})
 
-    for spool in (SPOOL_PROCESSING, SPOOL_IN, SPOOL_REJECTED):
+    for spool in (_kind_dirs("processing") + _kind_dirs("in")
+                  + _kind_dirs("rejected")):
         try:
             names = os.listdir(spool)
         except OSError:
@@ -355,14 +372,16 @@ def scan_chain(chain_id):
                 e["event"] = event
                 e["turn"] = e["turn"] or 1
                 e["origin"] = manifest.get("origin") or e["origin"]
-    try:
-        names = os.listdir(SPOOL_OUT)
-    except OSError:
-        names = []
-    for name in names:
+    out_files = []
+    for spool_out in _kind_dirs("out"):
+        try:
+            out_files += [(spool_out, n) for n in os.listdir(spool_out)]
+        except OSError:
+            continue
+    for spool_out, name in out_files:
         if not name.endswith(".json") or ".tmp." in name:
             continue
-        result = _read_json(os.path.join(SPOOL_OUT, name))
+        result = _read_json(os.path.join(spool_out, name))
         if not isinstance(result, dict):
             continue
         details = result.get("details") or {}
@@ -512,8 +531,9 @@ def cmd_submit(text, ttl_seconds, extra_inputs, text_file=None,
     if payload is None:
         payload = {"message": text}
     atomic_write_json(os.path.join(PAYLOAD_DIR, job_id + ".json"), payload)
+    spool_in, spool_out = _handler_dirs(origin)
     manifest = {"inputs": [url] + list(extra_inputs),
-                "outputs": ["~/hooks/spool/out/%s.json" % job_id],
+                "outputs": [os.path.join(spool_out, job_id + ".json")],
                 "origin": origin, "chain": chain}
     cmd = [sys.executable, HARNESS, "sign",
            "--type", job_type,
@@ -521,7 +541,7 @@ def cmd_submit(text, ttl_seconds, extra_inputs, text_file=None,
            "--manifest", json.dumps(manifest),
            "--payload-url", url,
            "--ttl-seconds", str(ttl_seconds),
-           "--out-dir", SPOOL_IN]
+           "--out-dir", spool_in]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         eprint("error: harness sign failed: %s" % result.stderr.strip())
@@ -689,16 +709,15 @@ def result_state(job_id):
     (claimed, in processing/) / queued (still in in/) / unknown. the
     spool layout is the state machine; there is no separate registry.
     """
-    out_path = os.path.join(SPOOL_OUT, job_id + ".json")
-    if os.path.exists(out_path):
-        with open(out_path, "r", encoding="utf-8") as f:
-            return "done", json.load(f)
-    if os.path.exists(os.path.join(SPOOL_REJECTED, job_id + ".json")):
-        return "rejected", None
-    if os.path.exists(os.path.join(SPOOL_PROCESSING, job_id + ".json")):
-        return "running", None
-    if os.path.exists(os.path.join(SPOOL_IN, job_id + ".json")):
-        return "queued", None
+    for kind, state in (("out", "done"), ("rejected", "rejected"),
+                        ("processing", "running"), ("in", "queued")):
+        for directory in _kind_dirs(kind):
+            path = os.path.join(directory, job_id + ".json")
+            if os.path.exists(path):
+                if state == "done":
+                    with open(path, "r", encoding="utf-8") as f:
+                        return "done", json.load(f)
+                return state, None
     return "unknown", None
 
 
@@ -745,14 +764,18 @@ def cmd_wait(job_id, timeout):
 def cmd_list(limit):
     """list: recent results from spool/out, newest first, summary fields only."""
     entries = []
-    try:
-        names = os.listdir(SPOOL_OUT)
-    except OSError:
-        names = []
-    for name in names:
-        if not name.endswith(".json") or ".tmp." in name:
+    seen = set()
+    files = []
+    for spool_out in _kind_dirs("out"):
+        try:
+            files += [(spool_out, n) for n in os.listdir(spool_out)]
+        except OSError:
             continue
-        path = os.path.join(SPOOL_OUT, name)
+    for spool_out, name in files:
+        if not name.endswith(".json") or ".tmp." in name or name in seen:
+            continue
+        seen.add(name)
+        path = os.path.join(spool_out, name)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 result = json.load(f)

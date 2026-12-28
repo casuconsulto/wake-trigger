@@ -3,7 +3,7 @@
 
 takes the verified json printed by `harness.py verify` (stdin or a
 file), does the work for the job type, and writes the result atomically
-to ~/hooks/spool/out/<id>.json.
+to ~/hooks/spool/<handler>/out/<id>.json.
 
 freeform jobs are the exception: the payload is an arbitrary
 instruction for the agent worker, so this script cannot run them — it
@@ -182,7 +182,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true",
                         help="do not run the deploy script, report what would run")
     args = parser.parse_args()
-    out_dir = os.path.expanduser(args.out_dir) if args.out_dir else os.path.expanduser("~/hooks/spool/out")
+    out_dir = os.path.expanduser(args.out_dir) if args.out_dir else os.path.expanduser("~/hooks/spool/bidipoqo/out")
 
     if args.verified_json == "-":
         raw = sys.stdin.read()

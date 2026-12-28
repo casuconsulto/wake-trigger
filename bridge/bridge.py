@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """wake-trigger bridge — vm-side link between the hub api and the spool.
 
-the spool lives on this vm (~/hooks/spool/in|out) and the bidipoqo api
+the spool lives on this vm (~/hooks/spool/<handler>/in|out) and the bidipoqo api
 runs on the ec2 box, mounted under /bidipoqo on the general-purpose
 api router (https://api.casuconsulto.click/bidipoqo) — neither can
 see the other's filesystem. this script is the bridge: it pulls signed
@@ -12,12 +12,12 @@ two modes, one set of internals (pull / chain-turn report / result
 push), so the paths cannot drift:
 
   sync: one reconciliation pass. GET /api/bidipoqo/pending,
-        atomic-write each event to ~/hooks/spool/in/<id>.json, then
+        atomic-write each event to ~/hooks/spool/<handler>/in/<id>.json, then
         POST /api/bidipoqo/claim {id}. report chain turns claimed
         locally (spool/processing events carrying manifest.chain) to
         /api/bidipoqo/chain-turn once per job id, so /status reads
         working while a continuation runs. then scan
-        ~/hooks/spool/out/ for result files whose content hash
+        ~/hooks/spool/<handler>/out/ for result files whose content hash
         differs from ~/hooks/state/wake-trigger/bridge-uploaded and
         POST each to /api/bidipoqo/result {id, result, chain?,
         origin?}, recording the hash on success. hash-based re-post
@@ -88,9 +88,14 @@ CHAIN_REPORTED_FILE = "~/hooks/state/wake-trigger/bridge-chain-reported"
 DAEMON_LOCK_FILE = "~/hooks/state/wake-trigger/bridge-daemon.lock"
 DAEMON_PID_FILE = "~/hooks/state/wake-trigger/bridge-daemon.pid"
 DAEMON_OFF_FILE = "~/hooks/state/wake-trigger/bridge-daemon.off"
-SPOOL_PROCESSING = "~/hooks/spool/processing"
-SPOOL_IN = "~/hooks/spool/in"
-SPOOL_OUT = "~/hooks/spool/out"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "hooks"))
+import spool_layout  # noqa: E402
+
+# per-handler spool dirs (phase 2 partition b): writers route by
+# origin, readers scan every handler dir (+ legacy flat dirs).
+def _kind_dirs(kind):
+    return spool_layout.kind_dirs(kind, include_legacy=True)
 REQUEST_TIMEOUT = 5
 TOTAL_BUDGET_SECONDS = 10
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -297,7 +302,7 @@ def pull_pending(token, deadline):
     fetch itself failed or answered nonsense.
     """
     base = base_url().rstrip("/")
-    spool_in = os.path.expanduser(SPOOL_IN)
+    handlers = spool_layout.load_handlers()
     try:
         if _remaining(deadline) <= 0:
             return False
@@ -321,6 +326,7 @@ def pull_pending(token, deadline):
                 eprint("bridge: skipping event with bad id: %r" % (event_id,))
                 continue
             try:
+                spool_in = spool_layout.in_dir_for_event(event, handlers)
                 atomic_write_json(os.path.join(spool_in, event_id + ".json"), event)
             except OSError as exc:
                 eprint("bridge: cannot write spool event %s: %s" % (event_id, exc))
@@ -352,10 +358,10 @@ def report_chain_turns(token, deadline):
     base = base_url().rstrip("/")
     state_dir = os.path.expanduser(STATE_DIR)
     try:
-        spool_processing = os.path.expanduser(SPOOL_PROCESSING)
         reported_path = os.path.expanduser(CHAIN_REPORTED_FILE)
         reported = load_id_set(reported_path)
-        if os.path.isdir(spool_processing):
+        for spool_processing in _kind_dirs("processing"):
+          if os.path.isdir(spool_processing):
             for name in sorted(os.listdir(spool_processing)):
                 if _remaining(deadline) <= 0:
                     break
@@ -401,54 +407,58 @@ def push_results(token, deadline):
     re-posting (see load_uploaded).
     """
     base = base_url().rstrip("/")
-    spool_out = os.path.expanduser(SPOOL_OUT)
     uploaded_path = os.path.expanduser(UPLOADED_FILE)
     try:
         uploaded = load_uploaded(uploaded_path)
-        if not os.path.isdir(spool_out):
-            return
         dirty_state = False
-        for name in sorted(os.listdir(spool_out)):
-            if _remaining(deadline) <= 0:
-                break
-            if not name.endswith(".json") or ".tmp." in name:
-                continue
-            result_id = name[:-len(".json")]
-            if not SAFE_ID.match(result_id):
-                continue
-            path = os.path.join(spool_out, name)
-            try:
-                with open(path, "rb") as f:
-                    raw = f.read()
-                digest = hashlib.sha256(raw).hexdigest()
-                result = json.loads(raw.decode("utf-8"))
-            except Exception as exc:
-                eprint("bridge: cannot read result %s: %s" % (name, exc))
-                continue
-            known = uploaded.get(result_id, False)
-            if known == digest:
-                continue
-            if known is None:
-                # legacy exactly-once line: migrate by recording the
-                # current hash without re-posting.
-                uploaded[result_id] = digest
-                dirty_state = True
-                continue
-            meta = event_chain_metadata(
-                os.path.expanduser(SPOOL_PROCESSING), result_id)
-            try:
-                status, _body = http_json(
-                    "POST", base + "/api/bidipoqo/result", token,
-                    dict({"id": result_id, "result": result}, **meta),
-                    timeout=min(REQUEST_TIMEOUT, _remaining(deadline)))
-            except Exception as exc:
-                eprint("bridge: result upload failed for %s: %s" % (result_id, exc))
-                continue
-            if status != 200:
-                eprint("bridge: result upload for %s returned %d" % (result_id, status))
-                continue
-            uploaded[result_id] = digest
-            dirty_state = True
+        seen_ids = set()
+        for spool_out in _kind_dirs("out"):
+         if not os.path.isdir(spool_out):
+            continue
+         for name in sorted(os.listdir(spool_out)):
+             if _remaining(deadline) <= 0:
+                 break
+             if not name.endswith(".json") or ".tmp." in name:
+                 continue
+             result_id = name[:-len(".json")]
+             if not SAFE_ID.match(result_id):
+                 continue
+             path = os.path.join(spool_out, name)
+             try:
+                 with open(path, "rb") as f:
+                     raw = f.read()
+                 digest = hashlib.sha256(raw).hexdigest()
+                 result = json.loads(raw.decode("utf-8"))
+             except Exception as exc:
+                 eprint("bridge: cannot read result %s: %s" % (name, exc))
+                 continue
+             known = uploaded.get(result_id, False)
+             if known == digest:
+                 continue
+             if known is None:
+                 # legacy exactly-once line: migrate by recording the
+                 # current hash without re-posting.
+                 uploaded[result_id] = digest
+                 dirty_state = True
+                 continue
+             meta = {}
+             for _proc in _kind_dirs("processing"):
+                 meta = event_chain_metadata(_proc, result_id)
+                 if meta:
+                     break
+             try:
+                 status, _body = http_json(
+                     "POST", base + "/api/bidipoqo/result", token,
+                     dict({"id": result_id, "result": result}, **meta),
+                     timeout=min(REQUEST_TIMEOUT, _remaining(deadline)))
+             except Exception as exc:
+                 eprint("bridge: result upload failed for %s: %s" % (result_id, exc))
+                 continue
+             if status != 200:
+                 eprint("bridge: result upload for %s returned %d" % (result_id, status))
+                 continue
+             uploaded[result_id] = digest
+             dirty_state = True
         if dirty_state:
             try:
                 save_uploaded(uploaded_path, uploaded)
@@ -581,8 +591,8 @@ def spool_signature():
     blocking poll notices those.
     """
     entries = []
-    for directory in (SPOOL_OUT, SPOOL_PROCESSING):
-        path = os.path.expanduser(directory)
+    for path in _kind_dirs("out") + _kind_dirs("processing"):
+        directory = path
         try:
             names = os.listdir(path)
         except OSError:

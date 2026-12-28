@@ -59,13 +59,11 @@ class Sandbox:
 
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix="connector-test-")
-        for name in ("in", "out", "processing", "rejected"):
-            os.makedirs(os.path.join(self.dir, "spool", name))
+        for handler in ("bidipoqo", "bownser-mention", "pair-terminal"):
+            for name in ("in", "out", "processing", "rejected"):
+                os.makedirs(os.path.join(self.dir, "spool", handler, name))
         os.makedirs(os.path.join(self.dir, "payloads", "context"))
-        B.SPOOL_IN = os.path.join(self.dir, "spool", "in")
-        B.SPOOL_OUT = os.path.join(self.dir, "spool", "out")
-        B.SPOOL_PROCESSING = os.path.join(self.dir, "spool", "processing")
-        B.SPOOL_REJECTED = os.path.join(self.dir, "spool", "rejected")
+        B.SPOOL_ROOT = os.path.join(self.dir, "spool")
         B.PAYLOAD_DIR = os.path.join(self.dir, "payloads")
         B.CONTEXT_DIR = os.path.join(self.dir, "payloads", "context")
         B.CONFIG_PATH = os.path.join(self.dir, "config.json")
@@ -75,13 +73,13 @@ class Sandbox:
             os.environ.pop(var, None)
 
     def write(self, spool, job_id, obj):
-        path = os.path.join(self.dir, "spool", spool, job_id + ".json")
+        path = os.path.join(self.dir, "spool", "bidipoqo", spool, job_id + ".json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(obj, f)
         return path
 
     def read(self, spool, job_id):
-        with open(os.path.join(self.dir, "spool", spool, job_id + ".json"),
+        with open(os.path.join(self.dir, "spool", "bidipoqo", spool, job_id + ".json"),
                   encoding="utf-8") as f:
             return json.load(f)
 
@@ -308,7 +306,43 @@ def test_status_and_wait():
     check("wait --chain done", rc == 0 and out["answer"] == "final")
 
 
+def test_routing():
+    """phase 2 partition b: origin routes submit; lookup spans dirs."""
+    sb = Sandbox()
+    rc, out = quiet(B.cmd_submit, "pair probe", 3600, [],
+                    origin="pair-terminal")
+    pair_in = os.path.join(sb.dir, "spool", "pair-terminal", "in",
+                           out["id"] + ".json")
+    check("routing: pair-terminal origin lands pair dir",
+          rc == 0 and os.path.exists(pair_in))
+    check("routing: result_state finds queued in pair dir",
+          B.result_state(out["id"])[0] == "queued")
+    rc, out2 = quiet(B.cmd_submit, "default probe", 3600, [],
+                     origin="some-unknown-origin")
+    check("routing: unknown origin lands default dir",
+          rc == 0 and os.path.exists(os.path.join(
+              sb.dir, "spool", "bidipoqo", "in", out2["id"] + ".json")))
+    # result lookup across handler dirs
+    with open(os.path.join(sb.dir, "spool", "pair-terminal", "out",
+                           out["id"] + ".json"), "w") as f:
+        json.dump({"id": out["id"], "status": "ok", "summary": "s",
+                   "details": {"done": True, "answer": "a"}}, f)
+    state, result = B.result_state(out["id"])
+    check("routing: result found in pair out dir",
+          state == "done" and result["details"]["answer"] == "a")
+    # spool_layout mapping incl malformed/absent origin
+    layout = B.spool_layout
+    check("routing: malformed origin -> default",
+          layout.handler_for_origin("bad origin!")["id"] == "bidipoqo")
+    check("routing: absent origin -> default",
+          layout.handler_for_origin(None)["id"] == "bidipoqo")
+    check("routing: bownser-mention -> own handler",
+          layout.handler_for_origin("bownser-mention")["id"]
+          == "bownser-mention")
+
+
 def main():
+    test_routing()
     test_policy()
     test_submit_chain()
     test_aggregate()

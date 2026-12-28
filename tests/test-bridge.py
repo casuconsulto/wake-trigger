@@ -146,7 +146,7 @@ def main():
     """
     with tempfile.TemporaryDirectory() as tmp:
         home = os.path.join(tmp, "home")
-        for d in ("hooks/spool/in", "hooks/spool/out", "hooks/spool/processing",
+        for d in ("hooks/spool/bidipoqo/in", "hooks/spool/bidipoqo/out", "hooks/spool/bidipoqo/processing",
                   "hooks/state/wake-trigger"):
             os.makedirs(os.path.join(home, d))
         state = {"events": [], "claims": [], "results": [], "chain_turns": [],
@@ -163,7 +163,7 @@ def main():
         # 1. no config file at all: clean no-op, exit 0, nothing happens
         r = run_bridge(base_env)
         check("no config: exit 0, no spool files",
-              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/in"))
+              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/bidipoqo/in"))
               and state["claims"] == [] and state["results"] == [],
               r.stdout + r.stderr)
 
@@ -174,7 +174,7 @@ def main():
             json.dump({}, f)
         r = run_bridge(base_env)
         check("config without token: exit 0, no spool files",
-              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/in")),
+              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/bidipoqo/in")),
               r.stdout + r.stderr)
 
         # 3. wrong token: server 401s, bridge exits 0, nothing written
@@ -183,14 +183,14 @@ def main():
                             "payload_url": "https://example.invalid/x.json"}]
         r = run_bridge(base_env)
         check("wrong token: exit 0, event not pulled",
-              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/in"))
+              r.returncode == 0 and not os.listdir(os.path.join(home, "hooks/spool/bidipoqo/in"))
               and state["claims"] == [],
               r.stdout + r.stderr)
 
         # 4. round trip: pending event lands in spool/in and is claimed
         write_config(home, TOKEN)
         r = run_bridge(base_env)
-        event_path = os.path.join(home, "hooks/spool/in/wt-bridge-001.json")
+        event_path = os.path.join(home, "hooks/spool/bidipoqo/in/wt-bridge-001.json")
         event = None
         if os.path.exists(event_path):
             with open(event_path) as f:
@@ -201,12 +201,26 @@ def main():
               and state["claims"] == ["wt-bridge-001"],
               r.stdout + r.stderr)
 
+        # 4b. pull routing (phase 2): origin pair-terminal lands in
+        # the pair handler dir, not the default
+        state["events"] = [{"id": "wt-bridge-pair", "type": "freeform",
+                            "payload_url": "https://example.invalid/x.json",
+                            "manifest": {"origin": "pair-terminal"}}]
+        r = run_bridge(base_env)
+        check("pull routing: pair-terminal origin -> pair dir",
+              r.returncode == 0 and os.path.exists(os.path.join(
+                  home, "hooks/spool/pair-terminal/in/wt-bridge-pair.json"))
+              and not os.path.exists(os.path.join(
+                  home, "hooks/spool/bidipoqo/in/wt-bridge-pair.json")),
+              r.stdout + r.stderr)
+        state["events"] = []
+
         # 5. result upload: a result in spool/out is posted once, then
         # marked uploaded and never re-posted
         result = {"id": "wt-bridge-001", "type": "freeform", "status": "ok",
                   "summary": "done: replied with a one-sentence hello",
                   "details": {}, "extra_outputs": []}
-        with open(os.path.join(home, "hooks/spool/out/wt-bridge-001.json"), "w") as f:
+        with open(os.path.join(home, "hooks/spool/bidipoqo/out/wt-bridge-001.json"), "w") as f:
             json.dump(result, f)
         r = run_bridge(base_env)
         uploaded_path = os.path.join(home, "hooks/state/wake-trigger/bridge-uploaded")
@@ -229,7 +243,7 @@ def main():
         # hash state then dedupes the new content too
         result2 = dict(result, summary="done: updated turn result",
                        details={"done": True, "answer": "v2"})
-        with open(os.path.join(home, "hooks/spool/out/wt-bridge-001.json"), "w") as f:
+        with open(os.path.join(home, "hooks/spool/bidipoqo/out/wt-bridge-001.json"), "w") as f:
             json.dump(result2, f)
         r = run_bridge(base_env)
         check("changed result: re-posted on hash change",
@@ -246,7 +260,7 @@ def main():
         legacy = {"id": "wt-bridge-legacy", "type": "freeform",
                   "status": "ok", "summary": "old", "details": {},
                   "extra_outputs": []}
-        with open(os.path.join(home, "hooks/spool/out/wt-bridge-legacy.json"), "w") as f:
+        with open(os.path.join(home, "hooks/spool/bidipoqo/out/wt-bridge-legacy.json"), "w") as f:
             json.dump(legacy, f)
         with open(uploaded_path, "a") as f:
             f.write("wt-bridge-legacy\n")
@@ -256,7 +270,7 @@ def main():
               r.returncode == 0 and len(state["results"]) == before,
               r.stdout + r.stderr)
         legacy2 = dict(legacy, summary="old but updated")
-        with open(os.path.join(home, "hooks/spool/out/wt-bridge-legacy.json"), "w") as f:
+        with open(os.path.join(home, "hooks/spool/bidipoqo/out/wt-bridge-legacy.json"), "w") as f:
             json.dump(legacy2, f)
         r = run_bridge(base_env)
         check("legacy uploaded id: later change re-posts",
@@ -269,7 +283,7 @@ def main():
         chain = {"id": "bp-20261212-010000-abc123", "turn": 2,
                  "parent_id": "bp-20261212-010000-abc123", "turn_cap": 3}
         with open(os.path.join(
-                home, "hooks/spool/processing/bp-20261212-020000-def456.json"), "w") as f:
+                home, "hooks/spool/bidipoqo/processing/bp-20261212-020000-def456.json"), "w") as f:
             json.dump({"id": "bp-20261212-020000-def456", "type": "freeform",
                        "manifest": {"inputs": [], "outputs": [],
                                     "origin": "hardchats", "chain": chain}}, f)
@@ -288,7 +302,7 @@ def main():
                        "details": {"done": True, "answer": "final"},
                        "extra_outputs": []}
         with open(os.path.join(
-                home, "hooks/spool/out/bp-20261212-020000-def456.json"), "w") as f:
+                home, "hooks/spool/bidipoqo/out/bp-20261212-020000-def456.json"), "w") as f:
             json.dump(cont_result, f)
         r = run_bridge(base_env)
         check("result post enriched with chain + origin from event",
@@ -305,7 +319,7 @@ def main():
             r = run_bridge(base_env)
             check("locked: exit 0, event not pulled while locked",
                   r.returncode == 0
-                  and not os.path.exists(os.path.join(home, "hooks/spool/in/wt-bridge-002.json"))
+                  and not os.path.exists(os.path.join(home, "hooks/spool/bidipoqo/in/wt-bridge-002.json"))
                   and "wt-bridge-002" not in state["claims"],
                   r.stdout + r.stderr)
             fcntl.flock(lock_f, fcntl.LOCK_UN)
@@ -354,13 +368,13 @@ def main():
                 frames_q.put('event: pending\ndata: {"id": "wt-daemon-001"}\n\n')
             check("daemon: pending frame pulls event + claims",
                   wait_for(lambda: os.path.exists(
-                      os.path.join(home, "hooks/spool/in/wt-daemon-001.json"))
+                      os.path.join(home, "hooks/spool/bidipoqo/in/wt-daemon-001.json"))
                       and "wt-daemon-001" in state["claims"]))
             dresult = {"id": "wt-daemon-001", "type": "freeform",
                        "status": "ok", "summary": "done", "details": {},
                        "extra_outputs": []}
             with open(os.path.join(
-                    home, "hooks/spool/out/wt-daemon-001.json"), "w") as f:
+                    home, "hooks/spool/bidipoqo/out/wt-daemon-001.json"), "w") as f:
                 json.dump(dresult, f)
             check("daemon: spool/out change posts result without sync",
                   wait_for(lambda: any(
@@ -390,7 +404,7 @@ def main():
             check("daemon: reconnects after sse drop", reconnected)
             check("daemon: reconnect refetches pending",
                   wait_for(lambda: os.path.exists(
-                      os.path.join(home, "hooks/spool/in/wt-daemon-002.json"))
+                      os.path.join(home, "hooks/spool/bidipoqo/in/wt-daemon-002.json"))
                       and "wt-daemon-002" in state["claims"]))
             # state-file kill switch stops the running daemon
             off_file = os.path.join(state_dir, "bridge-daemon.off")

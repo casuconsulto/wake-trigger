@@ -278,3 +278,48 @@ turn per chain vs deadline. no exponential backoff in phase 0 —
 budget + alert is the only deviation from prior supervisor
 behavior. phases 1+ untouched, each needs its own go; phase 1
 starts with the delivery-mechanism probe.
+
+## phase 2 as built — 2026-12-28, partition b
+
+decision record: oz chose partition b (per-handler spool dirs now)
+over the recommended partition a (origin-peek shared spool), after
+the design conversation in the bidipoqo chat. heartbeat transport
+deferred; lenovo-side ensure is owned lenovo-side (casu-deck
+supervisor when cut over, wsl unit / scheduled task until then).
+no heartbeat that wakes a worker; liveness later is an api endpoint
+paird posts to and the reconciler reads.
+
+shipped shape:
+
+- layout `~/hooks/spool/<handler>/{in,processing,out,rejected}`.
+  registry entries carry `spool`; handlers: bidipoqo (`*`, bidipoqo
+  chat), bownser-mention (own dir, same chat), pair-terminal
+  (pair chat, locality lenovo, no vm watcher — reconciler computes
+  health log-only, unreachable-is-normal, no budget burn, no alert).
+- hook is per chat: `wake-spool` claims bidipoqo + bownser-mention
+  dirs and owns reconciler + bridge sync; `wake-spool-pair`
+  (wrapper baking `WAKE_HOOK_HANDLERS=pair-terminal`,
+  `WAKE_HOOK_OWNER=0`, since hook registration carries no env)
+  claims + chain-scans pair-terminal only, delivery to the pair
+  chat. claim stays inside the handler dir the job came from.
+- writers route by origin at write time via `hooks/spool_layout.py`
+  reading the registry: specific origin wins, `*` default,
+  absent/malformed origin goes default. bridge pull (daemon + sync)
+  and connector submit/continue (continuation inherits chain
+  origin) are the writers. origin peek pre-verify is routing only;
+  the worker still harness-verifies before acting.
+- readers scan every handler dir plus the legacy flat dirs (old
+  files stay findable; writers never write flat): bridge result
+  push + chain-turn report + watcher signature, connector
+  result/wait/list/chain-status. chain-scan runs per hook over its
+  own handlers' dirs with per-handler-set dedupe state, so a needs
+  wake lands in the owning chat by construction.
+- worker prompt: claimed file located via
+  `~/hooks/spool/*/processing/<id>.json`; result to that handler's
+  `out/`, rejection to its `rejected/`. the api manifest still
+  names the flat out path; the prompt's handler-dir rule wins.
+- migration: flat `spool/{in,processing,out,rejected}` moved to
+  `spool/bidipoqo/*`, `archive/` moved with it to
+  `spool/bidipoqo/archive/`. rollback is the reverse move plus
+  reverting the hook scripts. bridge daemon paused via off-file
+  during the move so nothing writes the old path mid-migration.

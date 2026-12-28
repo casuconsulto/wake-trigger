@@ -226,10 +226,10 @@ def main():
 
         # 9. hook script: dry run must not consume, live run claims + wakes
         home = os.path.join(tmp, "home")
-        for d in ("hooks/spool/in", "hooks/spool/processing", "hooks/spool/out"):
+        for d in ("hooks/spool/bidipoqo/in", "hooks/spool/bidipoqo/processing", "hooks/spool/bidipoqo/out", "hooks/spool/pair-terminal/in", "hooks/spool/pair-terminal/processing", "hooks/spool/pair-terminal/out"):
             os.makedirs(os.path.join(home, d))
         ev = make_event("wt-test-011", "freeform", payload_url, manifest)
-        with open(os.path.join(home, "hooks/spool/in/wt-test-011.json"), "w") as f:
+        with open(os.path.join(home, "hooks/spool/bidipoqo/in/wt-test-011.json"), "w") as f:
             json.dump(ev, f)
         env = os.environ.copy()
         env["HOME"] = home
@@ -241,14 +241,32 @@ def main():
         r = subprocess.run(["bash", HOOK], capture_output=True, text=True, env=env)
         check("hook dry run stays silent and keeps the file",
               "HATCH_HOOK_RESULT" in r.stdout and '"decision":"silent"' in r.stdout
-              and os.path.exists(os.path.join(home, "hooks/spool/in/wt-test-011.json")),
+              and os.path.exists(os.path.join(home, "hooks/spool/bidipoqo/in/wt-test-011.json")),
               r.stdout.strip() + r.stderr.strip())
         env["HATCH_HOOK_DRY_RUN"] = "0"
         r = subprocess.run(["bash", HOOK], capture_output=True, text=True, env=env)
         check("hook live run wakes and claims the file",
               "HATCH_HOOK_RESULT" in r.stdout and '"decision":"wake"' in r.stdout
-              and os.path.exists(os.path.join(home, "hooks/spool/processing/wt-test-011.json"))
-              and not os.path.exists(os.path.join(home, "hooks/spool/in/wt-test-011.json")),
+              and os.path.exists(os.path.join(home, "hooks/spool/bidipoqo/processing/wt-test-011.json"))
+              and not os.path.exists(os.path.join(home, "hooks/spool/bidipoqo/in/wt-test-011.json")),
+              r.stdout.strip() + r.stderr.strip())
+
+        # phase 2 claim isolation: pair-terminal job is invisible to
+        # the default (bidipoqo) hook, claimed by the pair hook set
+        ev2 = make_event("wt-test-012", "freeform", payload_url, manifest)
+        with open(os.path.join(home, "hooks/spool/pair-terminal/in/wt-test-012.json"), "w") as f:
+            json.dump(ev2, f)
+        r = subprocess.run(["bash", HOOK], capture_output=True, text=True, env=env)
+        check("hook does not claim pair-terminal job",
+              '"decision":"silent"' in r.stdout
+              and os.path.exists(os.path.join(home, "hooks/spool/pair-terminal/in/wt-test-012.json")),
+              r.stdout.strip() + r.stderr.strip())
+        env_pair = dict(env, WAKE_HOOK_HANDLERS="pair-terminal",
+                        WAKE_HOOK_OWNER="0")
+        r = subprocess.run(["bash", HOOK], capture_output=True, text=True, env=env_pair)
+        check("pair hook claims pair-terminal job in its dir",
+              '"decision":"wake"' in r.stdout
+              and os.path.exists(os.path.join(home, "hooks/spool/pair-terminal/processing/wt-test-012.json")),
               r.stdout.strip() + r.stderr.strip())
         # no jobs left: silent
         r = subprocess.run(["bash", HOOK], capture_output=True, text=True, env=env)

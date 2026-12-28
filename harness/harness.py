@@ -7,7 +7,7 @@ curl downloads the payload. no pip installs, no cryptography module.
 usage:
   harness.py sign --type freeform --manifest manifest.json \
     --payload-url https://test.casuconsulto.click/payload/<id>.json
-  harness.py verify --event ~/hooks/spool/in/<id>.json
+  harness.py verify --event ~/hooks/spool/<handler>/in/<id>.json
 
 verify order is the security model, do not reorder:
   1. host check first — payload_url host must be the configured
@@ -166,7 +166,7 @@ def default_state_dir():
 
 def default_out_dir():
     """default spool-in dir: where sign drops events for the hook to claim."""
-    return os.path.expanduser("~/hooks/spool/in")
+    return os.path.expanduser("~/hooks/spool/bidipoqo/in")
 
 
 def normalize_domain(value):

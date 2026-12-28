@@ -4,9 +4,9 @@
             "chat_id": "3c375b4e-ee7f-446b-b4a9-487150683e23",
             "health": {
                 "needs_deadline_warn_secs": 300,
-                "spool_in": "~/hooks/spool/in",
+                "spool_in": "~/hooks/spool/bidipoqo/in",
                 "spool_in_max_age_secs": 900,
-                "spool_out": "~/hooks/spool/out"
+                "spool_out": "~/hooks/spool/bidipoqo/out"
             },
             "id": "bidipoqo",
             "locality": "vm",
@@ -17,6 +17,7 @@
                 "max_restarts": 5,
                 "window_secs": 600
             },
+            "spool": "~/hooks/spool/bidipoqo",
             "state_files": [
                 "~/hooks/state/wake-trigger/chain-needs-notified",
                 "~/hooks/state/wake-trigger/bridge-last-sync"
@@ -44,9 +45,9 @@
             "chat_id": "3c375b4e-ee7f-446b-b4a9-487150683e23",
             "health": {
                 "needs_deadline_warn_secs": 300,
-                "spool_in": "~/hooks/spool/in",
+                "spool_in": "~/hooks/spool/bownser-mention/in",
                 "spool_in_max_age_secs": 900,
-                "spool_out": "~/hooks/spool/out"
+                "spool_out": "~/hooks/spool/bownser-mention/out"
             },
             "id": "bownser-mention",
             "locality": "vm",
@@ -57,6 +58,7 @@
                 "max_restarts": 5,
                 "window_secs": 600
             },
+            "spool": "~/hooks/spool/bownser-mention",
             "state_files": [
                 "~/hooks/state/bownser-watcher/state.json"
             ],
@@ -76,6 +78,22 @@
                 "pid_file": "~/hooks/state/bownser-watcher/watcher.pid",
                 "requires_file": "~/.config/bownser-watcher/tacitus-token"
             }
+        },
+        {
+            "chat_id": "50300c97-d2f1-4ded-9365-48fa2c8bf484",
+            "health": {
+                "needs_deadline_warn_secs": 300,
+                "spool_in": "~/hooks/spool/pair-terminal/in",
+                "spool_in_max_age_secs": 900,
+                "spool_out": "~/hooks/spool/pair-terminal/out"
+            },
+            "id": "pair-terminal",
+            "locality": "lenovo",
+            "origins": [
+                "pair-terminal"
+            ],
+            "spool": "~/hooks/spool/pair-terminal",
+            "state_files": []
         }
     ]
 }
