@@ -136,7 +136,7 @@ class Authenticator:
     def create(self, challenge, origin=HUB_ORIGIN, fmt="none",
                flags=0x01 | 0x04 | 0x40):
         client_data = self._client_data("webauthn.create", challenge, origin)
-        auth_data = self._auth_data(RP_ID, flags, 0, attested=True)
+        auth_data = self._auth_data(origin.removeprefix("https://"), flags, 0, attested=True)
         if fmt == "packed":
             att_stmt = {"alg": -7, "sig": self._sign(
                 auth_data + hashlib.sha256(client_data).digest())}
@@ -161,7 +161,7 @@ class Authenticator:
             self.sign_count += 1
             sign_count = self.sign_count
         client_data = self._client_data("webauthn.get", challenge, origin)
-        auth_data = self._auth_data(RP_ID, flags, sign_count)
+        auth_data = self._auth_data(origin.removeprefix("https://"), flags, sign_count)
         signature = self._sign(
             auth_data + hashlib.sha256(client_data).digest())
         return {
@@ -279,11 +279,16 @@ def main():
         passkey_state = os.path.join(data_dir, "passkeys", "passkeys.json")
         app = load_app(data_dir, passkey_state)
 
-        def call(fn_name, cookies=None, body=None, headers=None):
+        def call(fn_name, cookies=None, body=None, headers=None,
+                 origin=HUB_ORIGIN):
             fn = getattr(app, fn_name, None)
             if fn is None:
                 return None
-            req = FakeRequest(headers=headers, cookies=cookies,
+            # per-host rp (dec 24): passkey endpoints key rp off the
+            # Origin header, as a browser sends it on POST.
+            merged = {"origin": origin}
+            merged.update(headers or {})
+            req = FakeRequest(headers=merged, cookies=cookies,
                               body=body if body is not None else {})
             return asyncio.run(fn(req))
 
@@ -360,6 +365,7 @@ def main():
 
         # login mints the identical cookie the passcode mints
         assertion = authn.get(options.get("challenge", ""))
+        stored_sign_count = authn.sign_count
         resp = call("passkey_login_finish", body={"credential": assertion})
         check("passkey login (hub origin): 200",
               status_of(resp) == 200, repr(getattr(resp, "content", resp)))
@@ -379,23 +385,33 @@ def main():
               repr(getattr(resp, "content", resp)))
 
         def login_attempt(**over):
-            r = call("passkey_login_options")
+            origin = over.get("origin", HUB_ORIGIN)
+            r = call("passkey_login_options", origin=origin)
             challenge = ((r.content or {}).get("publicKey", {})
                          .get("challenge", "")) if r else ""
-            return call("passkey_login_finish",
+            return call("passkey_login_finish", origin=origin,
                         body={"credential": authn.get(challenge, **over)})
 
-        # subdomain origin also logs in (same rp, allowlisted origin)
+        # per-host rp (dec 24): hub credential does not exist under
+        # the subdomain rp; subdomain login options say not enrolled
+        # and the hub assertion refuses there. enroll per host used.
+        resp = call("passkey_login_options", origin=SUB_ORIGIN)
+        sub_options = (resp.content or {}).get("publicKey", {}) if resp else {}
+        check("subdomain login options: own rp, not enrolled",
+              status_of(resp) == 200
+              and (resp.content or {}).get("enrolled") is False
+              and sub_options.get("rpId") == "bidipoqo.casuconsulto.click",
+              repr(getattr(resp, "content", resp)))
         resp = login_attempt(origin=SUB_ORIGIN)
-        check("passkey login (subdomain origin): 200",
-              status_of(resp) == 200, repr(getattr(resp, "content", resp)))
+        check("passkey login (subdomain origin, hub credential): 401",
+              status_of(resp) == 401, repr(getattr(resp, "content", resp)))
 
         # signCount clone: the last successful login stored
         # authn.sign_count; presenting it again on a fresh
         # challenge refuses (checked before the failing attempts
         # below, which advance the authenticator counter without
         # storing anything)
-        resp = login_attempt(sign_count=authn.sign_count)
+        resp = login_attempt(sign_count=stored_sign_count)
         check("signCount clone: 401", status_of(resp) == 401,
               repr(getattr(resp, "content", resp)))
 
@@ -437,10 +453,12 @@ def main():
 
         # packed self-attestation enrolls a second authenticator
         authn2 = Authenticator()
-        resp = call("passkey_register_options", cookies=session_cookies)
+        resp = call("passkey_register_options", cookies=session_cookies,
+                    origin=SUB_ORIGIN)
         challenge = ((resp.content or {}).get("publicKey", {})
                      .get("challenge", "")) if resp else ""
         resp = call("passkey_register_finish", cookies=session_cookies,
+                    origin=SUB_ORIGIN,
                     body={"credential": authn2.create(
                         challenge, origin=SUB_ORIGIN, fmt="packed")})
         check("packed-self enrollment (subdomain origin): 200",
