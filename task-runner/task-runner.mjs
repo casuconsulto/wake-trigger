@@ -84,9 +84,33 @@ function tzSlot(tnow, h, m, tz) {
 }
 function bootId() { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { return "unknown"; } }
 
+export function evalReportWhen(stdout, checks) {
+  if (!checks?.length) return [];
+  let doc = null;
+  try { doc = JSON.parse(stdout); } catch {
+    for (const line of (stdout||"").trim().split("\n").reverse()) { try { doc = JSON.parse(line); break; } catch {} }
+  }
+  if (!doc) return ["unparseable stdout with report_when set"];
+  const get = (path) => path.split(".").reduce((o,k)=>o?.[k], doc);
+  const tripped = [];
+  for (const c of checks) {
+    const v = get(c.path); let hit = false;
+    if (c.op === "eq") hit = v === c.value;
+    else if (c.op === "ne") hit = v !== c.value;
+    else if (c.op === "gt") hit = v > c.value;
+    else if (c.op === "gte") hit = v >= c.value;
+    else if (c.op === "lt") hit = v < c.value;
+    else if (c.op === "lte") hit = v <= c.value;
+    else if (c.op === "in") hit = Array.isArray(c.value) && c.value.includes(v);
+    else if (c.op === "exists") hit = v !== undefined && v !== null;
+    else if (c.op === "truthy") hit = !!v;
+    if (hit) tripped.push(`${c.path} ${c.op} ${JSON.stringify(c.value)} (got ${JSON.stringify(v)})`);
+  }
+  return tripped;
+}
 async function report(t, r) {
   const mode = t.report || "failure-only";
-  const want = mode === "always" || (mode === "failure-only" && r.status !== "resolved");
+  const want = mode === "always" || (mode === "failure-only" && (r.status !== "resolved" || r.report_when_tripped?.length));
   if (!want) { r.reported = "none"; return; }
   const msg = `task-runner: ${r.task} ${r.status} exit=${r.exit_code} duration=${r.duration_secs}s streak=${r.failure_streak || 0}\nsummary: ${r.summary}\nreceipt: ${join(RUNS, r.task, r.run_id + ".json")}\noutput tail:\n${(r.output_tail || "").slice(-2000)}\n${t.report_prompt || "relay failure to owner surface/main; attempt no fix beyond task declaration."}`;
   try {
@@ -139,6 +163,7 @@ export async function runOne(name, { manual = false, depth = 0 } = {}) {
     const argv = t.command || ["bash", "-lc", (t.run.scripts || []).join(" && ")];
     const res = await runCapture(argv, (t.timeout_secs || 600) * 1000, t.cwd, { ...(t.env || {}), TASK_RECEIPT_PATH: join(RUNS, name, run_id + ".json"), TASK_NAME: name, TASK_RUN_ID: run_id });
     r.output_tail = (res.stdout + res.stderr).slice(-4096);
+    r.report_when_tripped = evalReportWhen(res.stdout, t.report_when);
     // summary: last json line summary, else last line, required
     let summary = "";
     for (const line of res.stdout.trim().split("\n").reverse()) { try { const j = JSON.parse(line); if (j.summary) { summary = j.summary; break; } } catch {} }

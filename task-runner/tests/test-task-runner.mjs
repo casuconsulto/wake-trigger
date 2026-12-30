@@ -18,4 +18,7 @@ r = await tr.runOne("composite"); ok(r.status === "rejected" && r.children.lengt
 const t = tr.tick(); ok(t.fired.includes("ok-task"), "tick fires due");
 await new Promise(s => setTimeout(s, 1500));
 const st = tr.status(); ok(st.tasks.find(x => x.name === "ok-task").last_status === "resolved", "status last");
+ok(tr.evalReportWhen('{"alert":true}',[{path:"alert",op:"eq",value:true}]).length===1,"report_when trips");
+ok(tr.evalReportWhen('{"alert":false}',[{path:"alert",op:"eq",value:true}]).length===0,"report_when quiet");
+ok(tr.evalReportWhen('nope',[{path:"alert",op:"eq",value:true}]).length===1,"report_when unparseable");
 console.log(`${pass}/${pass + fail} pass`); process.exit(fail ? 1 : 0);
