@@ -21,4 +21,7 @@ const st = tr.status(); ok(st.tasks.find(x => x.name === "ok-task").last_status 
 ok(tr.evalReportWhen('{"alert":true}',[{path:"alert",op:"eq",value:true}]).length===1,"report_when trips");
 ok(tr.evalReportWhen('{"alert":false}',[{path:"alert",op:"eq",value:true}]).length===0,"report_when quiet");
 ok(tr.evalReportWhen('nope',[{path:"alert",op:"eq",value:true}]).length===1,"report_when unparseable");
+ok(tr.sanitizeTail('plain error line\n\\": 200\\n      }\\n    }\\n  }\\n}\\n').includes("plain error line"), "sanitize keeps plain");
+ok(!tr.sanitizeTail('\\"affect-capture\\":{\\"exit\\":0}').includes("affect"), "sanitize drops escaped json");
+ok(tr.sanitizeTail("x".repeat(5000)).length <= 600, "sanitize caps");
 console.log(`${pass}/${pass + fail} pass`); process.exit(fail ? 1 : 0);

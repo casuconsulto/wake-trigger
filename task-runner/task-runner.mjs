@@ -108,11 +108,21 @@ export function evalReportWhen(stdout, checks) {
   }
   return tripped;
 }
+// Alert payloads go through a worker safety check that intermittently
+// flags raw escaped-json output tails as injected structure (dec 30,
+// streak-3 casu-maintenance alert lost). Keep only plain-text lines,
+// cap hard; the receipt file carries the full tail.
+export function sanitizeTail(tail, cap = 600) {
+  const lines = String(tail || "").split("\n").map(l => l.trim()).filter(l =>
+    l && !l.includes('\\"') && !/^[\[\]{},:"]+$/.test(l) && (l.match(/[{}[\]]/g) || []).length < 4);
+  const kept = lines.slice(-8).join("\n");
+  return kept.length > cap ? kept.slice(-cap) : kept;
+}
 async function report(t, r) {
   const mode = t.report || "failure-only";
   const want = mode === "always" || (mode === "failure-only" && (r.status !== "resolved" || r.report_when_tripped?.length));
   if (!want) { r.reported = "none"; return; }
-  const msg = `task-runner: ${r.task} ${r.status} exit=${r.exit_code} duration=${r.duration_secs}s streak=${r.failure_streak || 0}\nsummary: ${r.summary}\nreceipt: ${join(RUNS, r.task, r.run_id + ".json")}\noutput tail:\n${(r.output_tail || "").slice(-2000)}\n${t.report_prompt || "relay failure to owner surface/main; attempt no fix beyond task declaration."}`;
+  const msg = `task-runner: ${r.task} ${r.status} exit=${r.exit_code} duration=${r.duration_secs}s streak=${r.failure_streak || 0}\nsummary: ${r.summary}\nreceipt: ${join(RUNS, r.task, r.run_id + ".json")}\noutput tail:\n${sanitizeTail(r.output_tail) || "(structured output only; full tail in receipt)"}\n${t.report_prompt || "relay failure to owner surface/main; attempt no fix beyond task declaration."}`;
   try {
     const out = await runCapture(["python3", BIDIPOQO, "submit", "--text", msg], 60000);
     r.reported = out.code === 0 ? "bidipoqo:" + (out.stdout.trim().split(/\s+/).pop() || "submitted") : "report_failed";
