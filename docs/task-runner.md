@@ -1,6 +1,6 @@
 # task-runner — directory of tasks, runner fires what's due
 
-status: spec, 2026-12-29. not built. provenance:
+status: spec + refinements dec 29 2026; build authorized oz 22:17 cst. provenance:
 `docs/task-runner.provenance.md`. sibling spec:
 `docs/spool-router.md` (router routes events; this schedules work;
 bidipoqo wakes agents — three layers, each one job).
@@ -368,3 +368,34 @@ rollback.
   nothing in script lane is latency-sensitive.
 - does `casu tasks` live in casu core or as a vendored module
   from this repo? proposed vendored, per casu plug-in shape.
+
+## refinements (oz, dec 29 2026 evening seq)
+
+- **composition**: a task's run section may reference other tasks.
+  composite = orchestration: children parallel or sequence,
+  composite receipt pending until children settle, Promise.all
+  rollup (resolve all-ok, reject on any failure with child
+  receipts attached). cycle detection at load, depth cap 5.
+  cadence may live on composite with children unscheduled
+  (reachable only via reference), or children standalone.
+- **dynamic dispatch**: core schema strict (name, schedule,
+  report, timeout, receipts — runner-owned, validated), edges
+  free (task-private metadata passed through untouched). no task
+  types, no dispatch table in runner code. a task is a script
+  (the task is the code) or a manifest referencing a directory
+  whose metadata names scripts to run. new kinds = new
+  directories, not runner edits.
+- **promise receipts**: receipt written pending at start with
+  detail available then; partial updates as async work reports;
+  resolved on success, rejected on failure/timeout. status reads
+  current promise state. bidipoqo reporting = then/catch
+  handlers declared in task file. summary required.
+- **signal/witness layers**: task traps TERM/INT/HUP, settles
+  gracefully, cleans up. KILL/segfault uncatchable inside —
+  runner parent waitpid reaps and settles with cause. runner
+  itself dying: next incarnation tick-scans pending receipts
+  with dead pids and rejects them. every death has a witness.
+- **dumb supervisor**: runner has no state of its own; it records
+  state of things it handles, routes, reaps, fires due. restart
+  plain (systemd), re-reads records, resumes. judgment lives in
+  tasks and report handlers, never supervisor.
