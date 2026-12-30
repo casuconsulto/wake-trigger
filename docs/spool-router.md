@@ -1,7 +1,11 @@
 # spool-router — one generic hook, handlers as directories
 
-status: spec, 2026-12-29. not built. provenance:
-`docs/spool-router.provenance.md`.
+status: spec 2026-12-29; phases 1-2 built same night
+(`router/`, see `router/README.md`). phase 1 timer-failure
+enabled, synthetic e2e proven; hook registration pending the
+dedicated handler chat. phase 2 casu-rag-rebuild handler built
+disabled; old hook stays until a real commit proves the router
+path. provenance: `docs/spool-router.provenance.md`.
 
 ## the problem
 
