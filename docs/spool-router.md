@@ -25,55 +25,47 @@ we ensure the thing that triggers the waking is done. waking is
 solved five ways already. mechanism and completion assurance are
 what this spec is for.
 
-## shape decision: extension or sibling
+## shape decision: layered, bidipoqo is a route
 
-two shapes were considered.
+bidipoqo is for agent waking: signed events in, verified work out,
+closed job-type set. the router is for general event routing:
+anything happened, send it where it belongs. "where it belongs"
+includes bidipoqo — an event that needs an agent woken with
+verification and a needs-chain is a bidipoqo-shaped destination,
+and routing to bidipoqo is something the router is expected to
+do.
 
-**extension**: spool-router grows inside bidipoqo — new job types
-per handler, router logic in the wake-spool script and worker
-prompt, handler registry as an extension of `hooks/handlers.json`.
+so the shape is layered, neither extension nor sibling competing
+for the same job, and bidipoqo does not fold into the router. the
+router sits above; bidipoqo is one of its routes. events routed
+to bidipoqo go through its existing signed front door, so its
+closed job-type set — a trust property: unknown types rejected,
+no work done — stays intact. spools do not merge. a router bug or
+a bad manifest cannot stall or confuse the path that carries
+signed external work, and bidipoqo's failure domain (relay wakes,
+pair terminal, bownser mentions) stays separate from the router's.
 
-**sibling**: spool-router is its own component that shares
-bidipoqo's proven conventions — spool layout, claim-by-move,
-harness verification, needs/proof return contract — with its own
-handler registry and router hook. bidipoqo freeform becomes one
-handler among many rather than the frame everything fits inside.
-
-the sibling shape is cleverer, for three reasons. first, bidipoqo's
-job types are a closed set by design, and that closure is a trust
-property: unknown types are rejected, no work done. a general
-router wants open-ended handlers added by dropping a directory;
-forcing that through the closed type set either breaks the closure
-or turns every handler addition into a harness change. second, the
-trust models differ: bidipoqo events arrive from outside (web
-submit, other machines, other muses) and need signature
-verification before an agent acts; most router handlers will be
-local detectors whose events never leave the vm, and making them
-all sign and verify through the payload-url path is ceremony
-without a threat. third, failure isolation: bidipoqo is
-load-bearing today (relay wakes, pair terminal, bownser mentions);
-a router experiment that wedges its hook must not wedge those.
-
-what the sibling shares, deliberately: the spool directory
-convention (`in/ processing/ out/ rejected/` per handler), atomic
-writes, claim-by-move, the result receipt shape, the needs/proof
-contract for work the woken agent can't finish alone, and the
-reconciler pattern from `docs/handler-reconciliation.md`. reuse of
-proven pieces matters more than organizational home. both live in
-this repo; the router is a sibling directory, not a fork.
+what the router shares with bidipoqo, deliberately: the spool
+directory convention (`in/ processing/ out/ rejected/` per
+handler), atomic writes, claim-by-move, the result receipt shape,
+the needs/proof contract for work the woken agent can't finish
+alone, and the reconciler pattern from
+`docs/handler-reconciliation.md`. reuse of proven pieces matters
+more than organizational home. both live in this repo; the router
+is its own directory, not a fork.
 
 one consequence to name plainly: two hooks polling spools
 (wake-spool for bidipoqo, spool-router for handlers) instead of
 one. script polls are free against the budget, so this costs
-nothing measurable, and it buys the isolation above. if the router
-proves itself and bidipoqo's handlers all migrate onto it, merging
-the hooks later is a small, reversible step. the reverse —
-untangling a merged hook — is not.
+nothing measurable, and it buys the isolation above.
 
 ## handler registry
 
 a handler is a directory. adding one is adding a directory; no new
-hook, no router code change, no definition registration.
+hook, no router code change, no definition registration. new
+handlers start disabled (`enabled: false`) and are dry-run before
+enabling, mirroring hooks: a handler's first real wake is never
+its first test, and a half-written handler never fires.
 
 ```
 ~/hooks/handlers/<name>/
@@ -98,7 +90,7 @@ manifest shape:
 {
   "name": "irc-mention",
   "version": 1,
-  "enabled": true,
+  "enabled": false,
   "detector": { "type": "poll", "script": "detect.sh", "interval_secs": 120 },
   "delivery": { "surface": "side_chat", "to": "<chat_id>" },
   "trust": "local",
@@ -123,7 +115,11 @@ fields:
   freeform before work starts), or `external` (signed, plus the
   payload is untrusted input and the prompt must say so). default
   `local`; anything reachable from off-vm must be `signed` or
-  `external`.
+  `external`. manifests themselves are not signed: local directory
+  trust is sufficient, since anything that can write
+  `~/hooks/handlers/` already has home-directory write. signing
+  enters only when a handler accepts external producers, and then
+  the events are signed, not the manifest.
 - `dedupe` — the key producers stamp on events and the window in
   which a repeated key is dropped at claim time. this is what
   makes producer retries safe.
@@ -143,6 +139,13 @@ into the router prompt, so editing a handler's instructions is
 editing one file with no hook re-registration.
 
 ## detector types
+
+hybrid, split by kind: deciding things are router-scheduled
+poll detectors — cadence, watermarks, dedupe, and outage counting
+live in the router, one place. fixed commands are systemd-timer
+producers — they don't decide, they just run, and isolation
+matters more than shared bookkeeping. the line is: does it
+decide, or does it just run.
 
 three ways events reach a handler's `in/`:
 
@@ -221,9 +224,15 @@ the router prompt is a dispatcher, short and stable:
   finishing, always, success or failure.
 
 delivery constraint, named plainly: the hook definition fixes one
-landing chat for every router wake. work routing is free (payload
+landing chat for every router wake. that chat is a dedicated
+handler chat, not main — router wakes are machinery, and machinery
+landing in main buries conversation. work routing is free (payload
 carries it); landing spot is not. the landing chat's agent relays
-onward or executes needs blocks. that relay hop is the price of
+onward or executes needs blocks, and anything that needs oz is
+relayed up deliberately. one route is bidipoqo itself: an event
+whose work is verified agent-waking is submitted through
+bidipoqo's signed front door rather than handled in the landing
+chat. that relay hop is the price of
 consolidation, and it is why a dedicated per-topic hook still
 earns existence when all three hold: the landing chat differs,
 the report is the whole job (no judgment beyond delivery), and
@@ -280,11 +289,13 @@ health.
 phased, each phase verifiable alone, no big-bang. existing hooks
 mapped:
 
-- **wake-spool / bidipoqo freeform** — stays as is. it is the
-  sibling, not a migration target. its handlers (bidipoqo,
+- **wake-spool / bidipoqo freeform** — stays as is, below the
+  router, not a migration target. its handlers (bidipoqo,
   pair-terminal, bownser-mention) keep their spools and
-  reconciliation. if the router proves out, bownser-mention is
-  the natural first candidate to re-home as a router handler,
+  reconciliation. the router gains bidipoqo as a route: handlers
+  whose events need verified agent-waking submit through its
+  signed front door. if the router proves out, bownser-mention
+  is the natural first candidate to re-home as a router handler,
   since it is already spool-shaped; that is a later decision.
 - **casu-rag-rebuild-on-commit** — first migration candidate.
   poll detector, delivery main, receipt is the reindex result.
@@ -341,28 +352,11 @@ phases:
   landing chat rather than a cron handoff. possible, unverified,
   and oz's call — not assumed anywhere in this spec.
 
-## open questions for oz
+## open questions
 
-1. trust model for handler manifests: a manifest plus `PROMPT.md`
-   is instructions an agent will follow. local-only directories
-   under `~/hooks` are as trusted as hook scripts are today. is
-   that sufficient, or should manifests be signed so a stray
-   write into the handlers dir can't mint a new instruction set?
-2. landing chat: which chat does the router wake into? a
-   dedicated handler chat (bidipoqo pattern) keeps relay traffic
-   out of main; main keeps it visible. this also decides who
-   executes needs blocks.
-3. poll detectors inside the router vs producers outside it:
-   router-scheduled detectors are one less systemd unit per
-   handler but couple detector health to router health.
-   producer-side timers isolate failures and survive router
-   death, at the cost of unit sprawl. default proposed here is
-   router-scheduled for detectors, systemd for fixed commands —
-   confirm or flip.
-4. handler addition ceremony: drop a directory and it routes —
-   or require an enable step (manifest `enabled: false` until
-   flipped) so a half-written handler never fires? proposed:
-   new handlers start disabled, mirroring hooks.
-5. does bidipoqo eventually fold in as a handler, or stay
-   sibling permanently? proposed: decide after phase 2, with
-   the router carrying real load.
+none blocking phase 1. decisions recorded in provenance:
+local manifest trust, dedicated landing chat, hybrid detectors,
+start-disabled handlers, layered shape with bidipoqo as a route.
+remaining unknowns are empirical, not design choices: whether
+hook wakes count against the scheduled-run cap, and measured
+relay latency through the landing chat (phase 4 input).
