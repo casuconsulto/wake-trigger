@@ -1,0 +1,35 @@
+[Unit]
+Description=bidipoqo api — wake-trigger poc on the ec2 box
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/bidipoqo
+Environment=PYTHONUNBUFFERED=1
+# secrets live in /home/ubuntu/bidipoqo/.env (chmod 600, never in the
+# repo): BIDIPOQO_UI_PASSCODE_HASH, BIDIPOQO_UI_SECRET,
+# BIDIPOQO_BRIDGE_TOKEN, BIDIPOQO_SUBMIT_TOKEN (machine submit,
+# Dec 10 2026). the publisher key is
+# /home/ubuntu/bidipoqo/publisher-private.pem (chmod 600). the "-"
+# prefix makes the file optional, but the service fails closed at
+# startup if a required secret is missing.
+EnvironmentFile=-/home/ubuntu/bidipoqo/.env
+# the service binds 127.0.0.1:8004; caddy terminates tls on :443 and
+# proxies to it. the two ports must differ — pointing caddy at its own
+# listener port makes it proxy plaintext http back into its own tls
+# listener, which answers 400 "client sent an http request to an
+# https server" (hit dec 9, 2026, fixed the same day).
+# --timeout-graceful-shutdown 5: the bridge sse stream
+# (/api/bidipoqo/bridge/events, push phase 1) is a deliberately
+# long-lived connection; without a graceful cap, uvicorn waits on
+# it at stop and every restart hangs ~90s until systemd hard-kills
+# (measured dec 11, 2026). 5s lets in-flight requests finish, then
+# the stream closes and the bridge daemon reconnects + refetches.
+ExecStart=/home/ubuntu/bidipoqo/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8004 --timeout-graceful-shutdown 5
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

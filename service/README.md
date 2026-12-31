@@ -11,10 +11,13 @@ use vercel for this. the submission page lives on
 
 ## what it is
 
-a fastapi service (`app.py`, stdlib sqlite for storage, openssl cli
-for ed25519 signing — the same canonical signing the harness verifies)
-with the same 7 endpoints and semantics as the old hub vercel
-implementation (`api/bidipoqo/*`, since removed from the hub).
+a javascript (bun) service (`app.mjs` + `passkey.mjs`, bun:sqlite
+storage, node-crypto ed25519 signing — the same canonical signing
+the harness verifies; ported 2026-12-31 from the fastapi `app.py` /
+`passkey.py`, which stay in-tree and on the box as rollback with
+`bidipoqo.service.pre-js-port`) with the same endpoints and
+semantics as the old hub vercel implementation (`api/bidipoqo/*`,
+since removed from the hub).
 backend routes below; publicly they live under
 `https://api.casuconsulto.click/bidipoqo` (caddy strips the
 `/bidipoqo` prefix), so the public auth url is
@@ -114,17 +117,15 @@ unreadable.
 ## deploy
 
 from the vm: `./deploy.sh` (full go-live) or `./deploy.sh --stage`
-(code + venv + key only, no start, no caddy/sg changes — for staging
-before the `.env` secrets are in place). the script rsyncs the code,
-builds the venv, transfers the publisher key by scp only if it is not
-already on the box, writes `.env` from values read on the vm (never
-printed), installs the systemd unit, adds the `/bidipoqo` path to the
-`api.casuconsulto.click` caddy block and the file-server block for
-`bidipoqo.casuconsulto.click`, and smoke-tests `/bidipoqo/health`.
-(443 was already open in the security group — the gigglebitch api
-serves on it — so no sg change is needed. the legacy `:8003`
-endpoint stays up until the path-based base is verified in real
-use; its caddy block is left alone.)
+(code only, no restart). the script rsyncs the js (+ python rollback
+files), transfers the publisher key by scp only if it is not already
+on the box, writes `.env` only if absent (never clobbers an existing
+one, never prints values), installs the bun-sized memory cap drop-in
+(48M/128M; python-era 15M/80M) + systemd unit, restarts, and
+smoke-tests `/bidipoqo/health`. caddy blocks (`/bidipoqo` path on
+`api.casuconsulto.click`, file-server for `bidipoqo.casuconsulto.click`)
+already live and are not touched. tests: `bun tests/test-service.mjs`
++ `bun tests/test-passkey.mjs` (python suites kept for the rollback).
 
 the submission page is deployed separately: `./deploy-page.sh`
 copies `bidipoqo/index.html` + the hub assets it references from the
