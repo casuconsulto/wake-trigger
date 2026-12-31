@@ -61,7 +61,8 @@ export function delegateDetail(host, j) {
 export function summarize(findings, steps) {
   const by = (level) => findings.filter(f => f.level === level)
     .map(f => f.msg);
-  const cap = (msgs, n) => msgs.join("; ").slice(0, n);
+  const cap = (msgs, n) => { const t = msgs.join("; ");
+    return t.length > n ? t.slice(0, n - 1).replace(/;[^;]*$/, "") + "…" : t; };
   const receipt = Object.entries(steps)
     .map(([name, s]) => `${name}=${s.status}`).join(" ");
   const sections = [];
@@ -116,7 +117,9 @@ async function main() {
   });
   if (snap.r.code === 0) {
     const st = await run(["git","status","--porcelain","--","snapshots/"], 60000);
-    const files = st.out.trim().split("\n").filter(Boolean);
+    // no trim(): porcelain first line may start with a space (XY
+    // status), trimming eats it and slice(3) eats the filename
+    const files = st.out.split("\n").filter(Boolean);
     const tracked = files.filter(f => !f.startsWith("??"));
     steps.snapshot.changed_files = files;
     if (tracked.length) {
