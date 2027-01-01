@@ -39,24 +39,22 @@ language: javascript (bun).
   something must run the installer once after vm replacement
   until platform support exists.
 
-## deploy boundary (promotion decision needed)
+## deploy
 
-built and tested locally; **not deployed**. a new ec2 service
-needs registry entry + driver manifest + route, which is oz's
-promotion call per conventions (new projects dev tier; promotion
-earns subdomain/registry/manifest). proposed shape, no subdomain
-invented: registry project `task-flows`, component service,
-source `~/workspace/wake-trigger/task-flows`, ec2 resident unit
-`task-flows-scheduler` (systemd file in `systemd/`), dir
-`/home/ubuntu/task-flows`, bind 127.0.0.1:8477, route
-`api.casuconsulto.click/task-flows/` via existing api host
-(caddy/host-router prefix, same pattern as bidipoqo), env
-`TASK_FLOWS_TOKEN` generated mode 600 both sides, deploy through
-driver manifest only, token observed live on
-`/task-flows/health` + authenticated `/task-flows/status`.
-always-on justification: resident scheduler + long-poll queue;
-memory cap in unit file. rollback: stop unit, remove route;
-store survives, vm runner unaffected (slice 1 standalone).
+promoted and deployed 2027-01-01 (oz approved): registry project
+`task-flows` in deploy-budget, ec2 unit `task-flows-scheduler`
+127.0.0.1:8477, route `api.casuconsulto.click/task-flows/`,
+driver service channel, deploy token verified live at
+`/task-flows/.deploy-token`, health + authed status verified,
+synthetic enqueue/claim/heartbeat/ack roundtrip acked.
+token: `~/.config/task-flows/token` mode 600, same file the vm
+subscriber reads; ec2 `.env` assembled by driver mode 600.
+store `/home/ubuntu/task-flows/store.json`, never in sync set.
+rollback: stop unit + remove caddy handle; store survives, vm
+slice 1 runner unaffected. vm subscriber: user units installed;
+where no systemd user bus exists, run `subscriber.mjs` detached
+with `~/.config/task-flows/subscriber.env` — watchdog timer
+reinstalls units, platform on-boot support still owed.
 
 ## tests
 
