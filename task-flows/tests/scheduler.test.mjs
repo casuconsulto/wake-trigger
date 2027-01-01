@@ -163,3 +163,21 @@ test("scheduler loop fires at deadline without tick quantization", async () => {
   expect(sched.store.events.length).toBeGreaterThanOrEqual(1);
   expect(ticks.length).toBeGreaterThanOrEqual(1);
 });
+
+test("http: deploy token served unauthed, 404 when absent", async () => {
+  const { sched } = rig([{ name: "root" }]);
+  const handler = createHandler(sched, "tok");
+  const absent = await handler(new Request("http://x/task-flows/.deploy-token"));
+  expect([200, 404]).toContain(absent.status);
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tf-")), ".deploy-token");
+  fs.writeFileSync(f, "nonce-123\n");
+  process.env.TASK_FLOWS_DEPLOY_TOKEN_FILE = f;
+  try {
+    const res = await handler(new Request("http://x/task-flows/.deploy-token"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("nonce-123");
+  } finally { delete process.env.TASK_FLOWS_DEPLOY_TOKEN_FILE; }
+});

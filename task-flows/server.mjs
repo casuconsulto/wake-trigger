@@ -6,6 +6,7 @@
 // unacked from durable queue). auth: bearer TASK_FLOWS_TOKEN,
 // fails closed when unset.
 import { Scheduler } from "./scheduler.mjs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -17,6 +18,15 @@ export function createHandler(sched, token) {
     const path = url.pathname.replace(/^\/task-flows/, "") || "/";
     if (path === "/health") return json({ ok: true, service: "task-flows-scheduler",
       counts: sched.status().counts });
+    if (path === "/.deploy-token") {
+      // driver proof-of-deploy nonce, public by design (not a secret)
+      try {
+        const f = process.env.TASK_FLOWS_DEPLOY_TOKEN_FILE ||
+          join(import.meta.dir, ".deploy-token");
+        return new Response(readFileSync(f, "utf8"),
+          { headers: { "content-type": "text/plain" } });
+      } catch { return json({ ok: false, error: "no deploy token" }, 404); }
+    }
     if (!token) return json({ ok: false, error: "TASK_FLOWS_TOKEN unset: failing closed" }, 503);
     if (req.headers.get("authorization") !== `Bearer ${token}`)
       return json({ ok: false, error: "unauthorized" }, 401);
