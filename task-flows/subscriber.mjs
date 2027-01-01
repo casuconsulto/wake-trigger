@@ -50,6 +50,7 @@ export function runUnit(event, { runner = RUNNER, env = process.env } = {}) {
     if (event.stale) args.push("--stale");
     const child = spawn(process.execPath, args,
       { env: { ...env, TASK_FLOWS_EVENT_ID: event.id,
+          TASK_CONSUMED_RECEIPTS_JSON: JSON.stringify(event.consumed_receipts || {}),
           TASK_FLOWS_ARGS_JSON: JSON.stringify(event.args || {}) } });
     let out = "", err = "";
     child.stdout.on("data", d => out = (out + d).slice(-65536));

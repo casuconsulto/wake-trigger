@@ -1,1 +1,97 @@
-[{"agent":{"instructions":"run the chat backup per ~/workspace/chat-backup/README.md: incremental agent-side staging (chat index + transcript deltas past state.json watermarks), then node bundle.mjs ships the encrypted vault-archive bundle to ec2, verifies, offloads, and deletes plaintext both sides in the same run. encrypted-only storage; no standing cleartext corpus. receipt outputs: backup.manifest@1 = manifest id from bundle.mjs/state.json last_backup.id, backup.watermark@1 = agent_updated_watermark after the run. silent on success beyond the receipt; rejected receipt with failure_class on failure. note: until slice 5 migration, the existing chat-backup-daily agent cron still owns the real daily run; this definition is the graph node it migrates to."},"enabled":true,"expected_duration_secs":3600,"kind":"agent","name":"chat-backup","needs":["agent","muse-data"],"note":"proving edge root. definition only until slice 5 migration; chat-backup-daily cron not disabled by slice 3.","offset_secs":0,"outputs":{"backup.manifest@1":{"type":"string"},"backup.watermark@1":{"type":"number"}},"owner":"casu","schedule":{"kind":"daily","time":"05:27","timezone":"America/Chicago"}},{"agent":{"instructions":"wiki candidates scan, triggered by chat-backup settlement (consumed receipt in payload names the manifest). decrypt that vault-archive bundle for this processing run only, scan the last day of chats in addition to the existing memory scan (casu rag scan memory by watermark) for wiki candidates, then delete the plaintext bundle and any extracted plaintext when done — decrypt-per-run, no standing cleartext corpus, verify deletion by path listing. deliver candidates to the wiki candidates chat adf09647-be49-406e-8ad1-427dd52f5cea; no corpus writes without oz promotion. receipt outputs: scan.manifest_consumed@1 = the exact manifest id consumed, scan.candidates_delivered@1 = true once delivered. note: until slice 5 migration, the existing wiki-candidates-daily agent cron still owns the real daily scan; this definition is the graph node it migrates to."},"depends_on":[{"mode":"watermark","on_upstream_failure":"block","requires":["backup.manifest@1","backup.watermark@1"],"unit":"chat-backup"}],"enabled":true,"expected_duration_secs":3600,"kind":"agent","name":"wiki-candidates-scan","needs":["agent","muse-data"],"note":"proving edge downstream, pure downstream no clock. definition only until slice 5 migration; wiki-candidates-daily cron not disabled by slice 3.","outputs":{"scan.candidates_delivered@1":{"type":"boolean"},"scan.manifest_consumed@1":{"type":"string"}},"owner":"living-wiki"}]
+[
+  {
+    "name": "fetch-backup-content",
+    "kind": "script",
+    "enabled": false,
+    "owner": "casu",
+    "needs": [
+      "script",
+      "muse-data",
+      "agent-content"
+    ],
+    "schedule": {
+      "kind": "daily",
+      "time": "05:27",
+      "timezone": "America/Chicago"
+    },
+    "expected_duration_secs": 1800,
+    "offset_secs": 0,
+    "outputs": {
+      "staging.manifest@1": {
+        "type": "object"
+      }
+    },
+    "note": "backup graph root: vm prep + bidipoqo agent content pull + relay staging to server; receipt budget.agent_turns; manual enqueue targets fetch; no fetch retry initially; disabled until activation flip, never both shapes firing"
+  },
+  {
+    "name": "chat-backup",
+    "kind": "script",
+    "enabled": false,
+    "owner": "casu",
+    "needs": [
+      "script"
+    ],
+    "expected_duration_secs": 300,
+    "offset_secs": 0,
+    "depends_on": [
+      {
+        "unit": "fetch-backup-content",
+        "mode": "per-settlement",
+        "requires": [
+          "staging.manifest@1"
+        ],
+        "on_upstream_failure": "block"
+      }
+    ],
+    "outputs": {
+      "backup.manifest@1": {
+        "type": "string"
+      },
+      "backup.watermark@1": {
+        "type": "number"
+      }
+    },
+    "retry": {
+      "attempts": 2,
+      "backoff_secs": 300,
+      "on": [
+        "transient"
+      ]
+    },
+    "note": "server-local/ec2 integrate, idempotent per run_id, consumes named staging run; retry backup only; disabled until activation flip"
+  },
+  {
+    "name": "wiki-candidates-scan",
+    "kind": "agent",
+    "needs": [
+      "agent",
+      "muse-data"
+    ],
+    "owner": "living-wiki",
+    "enabled": true,
+    "expected_duration_secs": 3600,
+    "depends_on": [
+      {
+        "unit": "chat-backup",
+        "requires": [
+          "backup.manifest@1",
+          "backup.watermark@1"
+        ],
+        "mode": "watermark",
+        "on_upstream_failure": "block"
+      }
+    ],
+    "outputs": {
+      "scan.manifest_consumed@1": {
+        "type": "string"
+      },
+      "scan.candidates_delivered@1": {
+        "type": "boolean"
+      }
+    },
+    "agent": {
+      "instructions": "wiki candidates scan, triggered by chat-backup settlement (consumed receipt in payload names the manifest). decrypt that vault-archive bundle for this processing run only, scan the last day of chats in addition to the existing memory scan (casu rag scan memory by watermark) for wiki candidates, then delete the plaintext bundle and any extracted plaintext when done, decrypt-per-run, no standing cleartext corpus, verify deletion by path listing. deliver candidates to the wiki candidates chat adf09647-be49-406e-8ad1-427dd52f5cea; no corpus writes without oz promotion. receipt outputs: scan.manifest_consumed@1 = exact manifest id consumed, scan.candidates_delivered@1 = true once delivered."
+    },
+    "note": "proving edge downstream, pure downstream no clock, judgment stays agent unit."
+  }
+]

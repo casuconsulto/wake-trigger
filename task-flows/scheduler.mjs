@@ -415,6 +415,19 @@ export class Scheduler {
     this.store.progress.acks++;
     ev.ack = { subscriber: subscriberId, at: iso(this.now()),
       receipt_run_id: receipt.run_id || null, sequence: seq };
+    // script units that internally spend an agent turn (content
+    // pull, no judgment) report budget.agent_turns on receipt;
+    // counted here so budget never undercounts. agent-kind units
+    // already counted at recordDispatch, never double-counted.
+    const turns = receipt.budget?.agent_turns;
+    if ((ev.kind || "script") !== "agent" &&
+        Number.isInteger(turns) && turns > 0 && turns <= 100) {
+      const b = this.store.budget;
+      const day = iso(this.now()).slice(0, 10);
+      b.agent_runs_total += turns;
+      b.by_day[day] = (b.by_day[day] || 0) + turns;
+      b.by_unit[ev.unit] = (b.by_unit[ev.unit] || 0) + turns;
+    }
     // declared retry: graph re-enqueues rejected settlement per
     // policy (attempts = retries after first), backoff via
     // not_before, failure class from receipt contract.

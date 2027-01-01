@@ -11,7 +11,7 @@ const T0 = Date.UTC(2027, 0, 1, 12, 0, 0);
 const proving = JSON.parse(readFileSync(
   join(import.meta.dir, "..", "units", "proving-edge.json"), "utf8"));
 
-function rig(units = proving, opts = {}) {
+function rig(units = proving.map(u => ({ ...u, enabled: true })), opts = {}) {
   let now = T0;
   const sched = new Scheduler({ now: () => now, ...opts });
   for (const u of units) {
@@ -59,11 +59,17 @@ function stubAgent(seen) {
   };
 }
 
-test("proving edge definitions: agent kinds, caps, pure downstream", () => {
-  const [backup, scan] = proving;
-  expect(backup.kind).toBe("agent");
-  expect(backup.schedule).toEqual({ kind: "daily", time: "05:27",
+test("proving edge definitions: three units, caps, pure downstream", () => {
+  const [fetch, backup, scan] = proving;
+  expect(fetch.kind).toBe("script");
+  expect(fetch.needs).toEqual(["script", "muse-data", "agent-content"]);
+  expect(fetch.schedule).toEqual({ kind: "daily", time: "05:27",
     timezone: "America/Chicago" });
+  expect(Object.keys(fetch.outputs)).toEqual(["staging.manifest@1"]);
+  expect(backup.kind).toBe("script");
+  expect(backup.schedule).toBeUndefined();
+  expect(backup.depends_on[0]).toMatchObject({ unit: "fetch-backup-content",
+    mode: "per-settlement", requires: ["staging.manifest@1"] });
   expect(Object.keys(backup.outputs)).toEqual(
     ["backup.manifest@1", "backup.watermark@1"]);
   expect(scan.kind).toBe("agent");
@@ -78,7 +84,7 @@ test("proving edge definitions: agent kinds, caps, pure downstream", () => {
 });
 
 test("agent payload names unit, run, consumed, caps, receipt path", () => {
-  const [, scan] = proving;
+  const [, , scan] = proving;
   const payload = buildAgentPayload(scan,
     { id: "ev1", run_id: "run1", unit: "wiki-candidates-scan",
       consumed: { "chat-backup": { sequence: 3, run_id: "b3" } },
@@ -92,23 +98,35 @@ test("agent payload names unit, run, consumed, caps, receipt path", () => {
   expect(payload).toContain("/tmp/receipt.json");
 });
 
-test("proving edge e2e local: backup settlement triggers scan, budget counted", async () => {
+test("proving edge e2e local: fetch -> backup -> scan, budget counted", async () => {
   const { sched } = rig();
   const cfg = localCfg(sched);
   const seen = [];
   const submit = stubAgent(seen);
-  // synthetic backup run (manual enqueue; no real backup triggered).
-  // seed last_slot so the daily schedule does not also fire in rig.
-  sched.stateOf("chat-backup").last_slot_ms = T0;
-  expect(sched.enqueue("chat-backup").ok).toBe(true);
-  const r1 = await dispatchOnce(cfg, { submit, pollMs: 10 });
-  expect(r1.dispatched).toBe(true);
-  expect(r1.ack.settlement.status).toBe("resolved");
-  expect(r1.ack.settlement.outputs["backup.manifest@1"])
-    .toBe("synthetic-manifest-1");
-  expect(r1.budget.agent_runs_total).toBe(1);
-  // settlement readied the scan without any clock on it
-  expect(r1.ack.fired).toContain("wiki-candidates-scan");
+  sched.stateOf("fetch-backup-content").last_slot_ms = T0;
+  expect(sched.enqueue("fetch-backup-content").ok).toBe(true);
+  // fetch is script kind: subscriber claims, receipt reports
+  // budget.agent_turns for the internal content pull
+  const fc = sched.claim("vm", ["script", "muse-data", "agent-content"],
+    { kinds: ["script"] });
+  expect(fc.event.unit).toBe("fetch-backup-content");
+  const fa = sched.ack(fc.event.id, "vm", { run_id: fc.event.run_id,
+    status: "resolved", summary: "staging relayed",
+    outputs: { "staging.manifest@1": { run_id: "staging-run-1", files: 3 } },
+    budget: { agent_turns: 1 } });
+  expect(fa.fired).toContain("chat-backup");
+  expect(sched.status().budget.agent_runs_total).toBe(1);
+  expect(sched.status().budget.by_unit["fetch-backup-content"]).toBe(1);
+  // backup is server-local script, per-settlement on staging
+  const bc = sched.claim("ec2", ["script"],
+    { kinds: ["script"] });
+  expect(bc.event.unit).toBe("chat-backup");
+  expect(bc.event.consumed["fetch-backup-content"].sequence).toBe(1);
+  const ba = sched.ack(bc.event.id, "ec2", { run_id: bc.event.run_id,
+    status: "resolved", summary: "integrated",
+    outputs: { "backup.manifest@1": "synthetic-manifest-1",
+      "backup.watermark@1": 1798801799 } });
+  expect(ba.fired).toContain("wiki-candidates-scan");
   const r2 = await dispatchOnce(cfg, { submit, pollMs: 10 });
   expect(r2.event.unit).toBe("wiki-candidates-scan");
   expect(r2.ack.settlement.outputs["scan.manifest_consumed@1"])
@@ -116,26 +134,25 @@ test("proving edge e2e local: backup settlement triggers scan, budget counted", 
   expect(r2.budget.agent_runs_total).toBe(2);
   expect(r2.budget.by_unit["wiki-candidates-scan"]).toBe(1);
   const st = sched.status();
-  expect(st.budget.agent_runs_total).toBe(2);
   expect(st.units.find(u => u.name === "wiki-candidates-scan")
     .consumed["chat-backup"].sequence).toBe(1);
-  expect(seen.length).toBe(2);
+  expect(seen.length).toBe(1);
 });
 
 test("agent receipt with wrong run_id does not settle", async () => {
   const { sched } = rig();
-  const { event } = sched.enqueue("chat-backup");
+  const { event } = sched.enqueue("wiki-candidates-scan");
   const claim = sched.claim("d", ["agent", "muse-data"], { kinds: ["agent"] });
   expect(claim.event.id).toBe(event.id);
   expect(claim.lease_secs).toBe(7200); // 2x declared 3600
   const bad = sched.ack(event.id, "d", { run_id: "forged",
     status: "resolved", summary: "x",
-    outputs: { "backup.manifest@1": "m", "backup.watermark@1": 1 } });
+    outputs: { "scan.manifest_consumed@1": "m",
+      "scan.candidates_delivered@1": true } });
   expect(bad.ok).toBe(false);
-  expect(sched.store.settlements["chat-backup"] || []).toEqual([]);
-  // script subscriber cannot claim agent events by kind
+  expect(sched.store.settlements["wiki-candidates-scan"] || []).toEqual([]);
   const { sched: s2 } = rig();
-  s2.enqueue("chat-backup");
+  s2.enqueue("wiki-candidates-scan");
   expect(s2.claim("vm", ["script", "muse-data"], { kinds: ["script"] })
     .event).toBeNull();
 });
@@ -238,7 +255,7 @@ test("escalation ping delivery via dispatcher stub sink, acked once", async () =
 test("dispatch failure releases event, no budget count", async () => {
   const { sched } = rig();
   const cfg = localCfg(sched);
-  sched.enqueue("chat-backup");
+  sched.enqueue("wiki-candidates-scan");
   await expect(dispatchOnce(cfg, { pollMs: 10,
     submit: async () => { throw new Error("spool down"); } }))
     .rejects.toThrow("spool down");
