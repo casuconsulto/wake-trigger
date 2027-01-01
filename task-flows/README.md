@@ -120,7 +120,26 @@ agent dispatcher installed on vm detached (no systemd user bus):
 status `agent.mjs --status`, subscriber id `vm-agent-dispatcher`
 caps agent,muse-data. script subscriber `vm` also live.
 
-### activation flip (final step, parent/oz, not done in slice 5)
+### activation flip (done 2027-01-01, oz approved same-day run)
+
+crons `chat-backup-daily` (daily@05:27:17 america/chicago) and
+`wiki-candidates-daily` (daily@13:52:43) disabled, not deleted.
+graph units enabled; root fired immediately on missed-run
+collapse for that day's 05:27 (event cab5c983, reason schedule),
+backup seq 1 resolved manifest
+chat-backup-2027-01-01t18-32-29-tgz-faa248e1f7b6 watermark
+1798827922, scan event a2d40cea reason dependency seq 1
+resolved scan.manifest_consumed@1 equal, candidates delivered
+(19) to wiki candidates chat, plaintext deleted per receipts,
+budget agent_runs_total 2 (1 per unit). next root fire
+2027-01-02 05:27 america/chicago.
+shape used: pre-inversion agent-unit chat-backup -> scan.
+inverted fetch-backup-content -> chat-backup -> scan graph
+(c138937) landed in repo during the run but was not registered;
+migration owed before a scheduled fire would double shapes —
+swap registration in one move, never both firing.
+
+### activation flip runbook (as executed)
 
 order matters, no silent double agent spend:
 
@@ -174,10 +193,9 @@ settlement: slice1 + slice3 agent e2e stub. 3 no settlement no
 fire blocked reason: slice1, live scan blocked disabled. 4
 failure block/stale/skip + escalation: slice1/slice3 tests,
 escalation ping once. 5 freshness watermark/per-settlement:
-slice1 tests. 6 proving edge real end-to-end: **gap** —
-definitions registered disabled live, stub e2e only; real run
-awaits activation flip. 7 budget honesty: slice3 tests, live
-budget fields zero until activation. 8 casu answers graph:
+slice1 tests. 6 proving edge real end-to-end: live 2027-01-01 run above,
+manifest consumed equal, candidates delivered. 7 budget
+honesty: slice3 tests + live agent_runs_total 2. 8 casu answers graph:
 casu flows list/show live. 9 existing units untouched: five
 script units unchanged, suites green. 10 scheduler/queue
 honesty: slice2 tests + live synthetic roundtrip preserved,
