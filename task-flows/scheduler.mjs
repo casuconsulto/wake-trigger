@@ -15,7 +15,9 @@ export const WATCHDOG_SECS = 60;
 
 export function emptyStore() {
   return { version: 1, units: {}, unit_state: {}, settlements: {},
-    events: [], subscribers: {}, duplicates: [] };
+    events: [], subscribers: {}, duplicates: [], escalations: [],
+    budget: { agent_runs_total: 0, agent_retries_total: 0,
+      by_day: {}, by_unit: {} } };
 }
 export function loadStore(path) {
   if (!path || !existsSync(path)) return emptyStore();
@@ -99,10 +101,13 @@ export function slotInfo(unit, state, nowMs) {
 }
 
 export class Scheduler {
-  constructor({ storePath = null, store = null, now = () => Date.now() } = {}) {
+  constructor({ storePath = null, store = null, now = () => Date.now(),
+      onEscalation = null } = {}) {
     this.storePath = storePath;
-    this.store = store || loadStore(storePath);
+    this.store = { ...emptyStore(), ...(store || loadStore(storePath)) };
+    this.store.budget = { ...emptyStore().budget, ...(this.store.budget || {}) };
     this.now = now;
+    this.onEscalation = onEscalation; // ping sink; tests stub it
     this.waiters = new Set(); // long-poll wake callbacks
   }
   save() { saveStore(this.storePath, this.store); }
@@ -135,7 +140,8 @@ export class Scheduler {
     return { ok: true, unit: unit.name, offset_secs: offsetSecs(unit) };
   }
 
-  enqueue(unitName, { args = {}, consumed = null, stale = false, slot_ms = null, reason = "manual" } = {}) {
+  enqueue(unitName, { args = {}, consumed = null, stale = false, slot_ms = null, reason = "manual",
+      retry_attempt = 0, not_before_ms = null, parent_event = null } = {}) {
     const unit = this.store.units[unitName];
     if (!unit) return { ok: false, error: `unregistered unit: ${unitName}` };
     const argErr = validateArgs(unit, args);
@@ -145,11 +151,22 @@ export class Scheduler {
       const dup = this.store.events.find(e => e.unit === unitName && e.slot_ms === slot_ms);
       if (dup) return { ok: true, event: dup, deduped: true };
     }
-    const ev = { id: randomUUID(), unit: unitName, args, reason,
-      needs: unit.needs || [], status: "queued",
-      created_at: iso(this.now()), slot_ms,
-      ...(consumed ? { consumed } : {}), ...(stale ? { stale: true } : {}),
-      attempts: 0, lease: null, ack: null };
+    const kind = unit.kind || "script";
+    const needs = [...new Set([...(unit.needs || []),
+      ...(kind === "agent" ? ["agent"] : [])])];
+    const consumed_receipts = {};
+    for (const [up, c] of Object.entries(consumed || {})) {
+      const r = this.receiptsOf(up).find(x => x.sequence === c.sequence);
+      if (r) consumed_receipts[up] = { sequence: r.sequence, run_id: r.run_id,
+        status: r.status, summary: r.summary, outputs: r.outputs || {} };
+    }
+    const ev = { id: randomUUID(), run_id: randomUUID(), unit: unitName,
+      kind, args, reason, needs, status: "queued",
+      created_at: iso(this.now()), slot_ms, retry_attempt,
+      not_before_ms, parent_event,
+      ...(consumed ? { consumed, consumed_receipts } : {}),
+      ...(stale ? { stale: true } : {}),
+      attempts: 0, lease: null, ack: null, dispatch: null };
     this.store.events.push(ev);
     this.save(); this.wake();
     return { ok: true, event: ev };
@@ -158,7 +175,7 @@ export class Scheduler {
   // one scheduler pass: expire leases, fire due roots, fire ready
   // downstreams, record blocked. returns summary; idempotent.
   tick(nowMs = this.now()) {
-    const fired = [], blocked = [], expired = [];
+    const fired = [], blocked = [], expired = [], escalations = [];
     for (const ev of this.store.events) {
       if (ev.status === "leased" && ev.lease && nowMs > ev.lease.expires_ms) {
         ev.status = "queued"; expired.push(ev.id);
@@ -182,6 +199,24 @@ export class Scheduler {
           if (!st.blocked_since_ms) st.blocked_since_ms = nowMs;
           st.blocked = a.blocked;
           blocked.push({ unit: unit.name, blocked: a.blocked });
+          // escalation: one ping per blocked episode past deadline,
+          // naming upstream failure; never repeated nagging.
+          const deadlineSecs = Math.min(...a.blocked.map(b => b.deadline_secs || 86400));
+          if (nowMs >= st.blocked_since_ms + deadlineSecs * 1000 &&
+              st.escalated_for_ms !== st.blocked_since_ms) {
+            st.escalated_for_ms = st.blocked_since_ms;
+            const esc = { id: randomUUID(), unit: unit.name,
+              blocked: a.blocked, blocked_since: iso(st.blocked_since_ms),
+              deadline_secs: deadlineSecs, at: iso(nowMs),
+              status: "pending", ping: null };
+            this.store.escalations.push(esc);
+            escalations.push(esc);
+            if (this.onEscalation) {
+              try { esc.ping = this.onEscalation(esc) || { sink: "callback" };
+                esc.status = "pinged"; }
+              catch (e) { esc.ping = { error: String(e.message || e) }; }
+            }
+          }
           continue;
         }
         // already queued/leased for this consumption? don't double-fire
@@ -195,7 +230,7 @@ export class Scheduler {
           if (!info?.due) { blocked.push({ unit: unit.name, blocked: [{ reason: "clock-floor" }] }); continue; }
           st.last_slot_ms = info.slot_ms;
         }
-        st.blocked = []; st.blocked_since_ms = null;
+        st.blocked = []; st.blocked_since_ms = null; st.escalated_for_ms = null;
         const r = this.enqueue(unit.name, { consumed: a.consumed, stale: a.stale, reason: "dependency" });
         if (r.ok && !r.deduped) fired.push(unit.name);
         continue;
@@ -209,8 +244,8 @@ export class Scheduler {
       }
     }
     this.save();
-    if (fired.length || expired.length) this.wake();
-    return { fired, blocked, expired, at: iso(nowMs) };
+    if (fired.length || expired.length || escalations.length) this.wake();
+    return { fired, blocked, expired, escalations, at: iso(nowMs) };
   }
 
   // earliest future deadline: next slot, lease expiry, watchdog cap.
@@ -222,8 +257,19 @@ export class Scheduler {
       const info = slotInfo(unit, this.stateOf(unit.name), nowMs);
       if (info) next = Math.min(next, info.due ? nowMs : info.slot_ms);
     }
-    for (const ev of this.store.events)
+    for (const ev of this.store.events) {
       if (ev.status === "leased" && ev.lease) next = Math.min(next, ev.lease.expires_ms);
+      if (ev.status === "queued" && ev.not_before_ms && ev.not_before_ms > nowMs)
+        next = Math.min(next, ev.not_before_ms);
+    }
+    for (const unit of this.unitsMap().values()) {
+      const st = this.stateOf(unit.name);
+      if (st.blocked_since_ms && st.escalated_for_ms !== st.blocked_since_ms &&
+          st.blocked?.length) {
+        const d = Math.min(...st.blocked.map(b => b.deadline_secs || 86400));
+        next = Math.min(next, st.blocked_since_ms + d * 1000);
+      }
+    }
     return next;
   }
 
@@ -239,12 +285,14 @@ export class Scheduler {
   }
 
   // claim next queued event whose needs the subscriber advertises.
-  claim(subscriberId, capabilities) {
+  claim(subscriberId, capabilities, { kinds = null } = {}) {
     this.subscribe(subscriberId, capabilities);
     this.tick();
     const nowMs = this.now();
     for (const ev of this.store.events) {
       if (ev.status !== "queued") continue;
+      if (ev.not_before_ms && nowMs < ev.not_before_ms) continue;
+      if (kinds && !kinds.includes(ev.kind || "script")) continue;
       if (!(ev.needs || []).every(c => (capabilities || []).includes(c))) continue;
       const unit = this.store.units[ev.unit];
       const leaseSecs = 2 * (unit?.expected_duration_secs || DEFAULT_EXPECTED_SECS);
@@ -256,6 +304,51 @@ export class Scheduler {
       return { ok: true, event: ev, lease_secs: leaseSecs };
     }
     return { ok: true, event: null };
+  }
+
+  // agent dispatch recorded after bidipoqo submit succeeds:
+  // budget counts graph-triggered agent runs incl. retries, once
+  // per claim attempt (redelivery that re-wakes counts again).
+  recordDispatch(eventId, subscriberId, dispatch = {}) {
+    const ev = this.store.events.find(e => e.id === eventId);
+    if (!ev) return { ok: false, error: "unknown event" };
+    if (ev.status !== "leased" || ev.lease?.subscriber !== subscriberId)
+      return { ok: false, error: "not leased to this subscriber" };
+    if (ev.dispatch?.attempt === ev.attempts)
+      return { ok: true, duplicate: true, event: ev, budget: this.store.budget };
+    ev.dispatch = { ...dispatch, attempt: ev.attempts, at: iso(this.now()) };
+    if ((ev.kind || "script") === "agent") {
+      const b = this.store.budget;
+      const day = iso(this.now()).slice(0, 10);
+      b.agent_runs_total++;
+      if (ev.retry_attempt > 0) b.agent_retries_total++;
+      b.by_day[day] = (b.by_day[day] || 0) + 1;
+      b.by_unit[ev.unit] = (b.by_unit[ev.unit] || 0) + 1;
+    }
+    this.save();
+    return { ok: true, event: ev, budget: this.store.budget };
+  }
+
+  // dispatch failed before wake: back to queue, no settlement,
+  // no budget count (recordDispatch never ran).
+  release(eventId, subscriberId, reason = "dispatch-failed") {
+    const ev = this.store.events.find(e => e.id === eventId);
+    if (!ev) return { ok: false, error: "unknown event" };
+    if (ev.status !== "leased" || ev.lease?.subscriber !== subscriberId)
+      return { ok: false, error: "not leased to this subscriber" };
+    ev.status = "queued"; ev.lease = null;
+    ev.last_release = { reason, at: iso(this.now()) };
+    this.save(); this.wake();
+    return { ok: true, event: ev };
+  }
+
+  ackEscalation(id, ping = {}) {
+    const esc = this.store.escalations.find(e => e.id === id);
+    if (!esc) return { ok: false, error: "unknown escalation" };
+    if (esc.status === "pinged") return { ok: true, duplicate: true, escalation: esc };
+    esc.status = "pinged"; esc.ping = { ...ping, at: iso(this.now()) };
+    this.save();
+    return { ok: true, escalation: esc };
   }
 
   heartbeat(eventId, subscriberId) {
@@ -282,6 +375,8 @@ export class Scheduler {
     }
     if (!receipt || !["resolved", "rejected"].includes(receipt.status) || !receipt.summary)
       return { ok: false, error: "receipt needs status resolved|rejected and summary" };
+    if ((ev.kind || "script") === "agent" && receipt.run_id !== ev.run_id)
+      return { ok: false, error: "agent receipt run_id must match dispatched run_id" };
     const unit = this.store.units[ev.unit];
     const st = this.stateOf(ev.unit);
     const seq = Math.max(st.sequence || 0,
@@ -298,9 +393,57 @@ export class Scheduler {
     ev.status = "acked"; ev.lease = null;
     ev.ack = { subscriber: subscriberId, at: iso(this.now()),
       receipt_run_id: receipt.run_id || null, sequence: seq };
+    // declared retry: graph re-enqueues rejected settlement per
+    // policy (attempts = retries after first), backoff via
+    // not_before, failure class from receipt contract.
+    let retryEvent = null;
+    const retry = unit?.retry;
+    if (settled.status === "rejected" && retry &&
+        (ev.retry_attempt || 0) < (retry.attempts || 0)) {
+      const cls = receipt.failure_class ||
+        (settled.output_problems?.length ? "permanent" : "permanent");
+      const on = retry.on?.length ? retry.on : ["transient"];
+      if (on.includes("any") || on.includes(cls)) {
+        const r = this.enqueue(ev.unit, { args: ev.args,
+          consumed: ev.consumed || null, stale: !!ev.stale,
+          reason: "retry", retry_attempt: (ev.retry_attempt || 0) + 1,
+          not_before_ms: this.now() + (retry.backoff_secs || 0) * 1000,
+          parent_event: ev.id });
+        if (r.ok) retryEvent = r.event;
+      }
+    }
     this.save();
     const tick = this.tick(); // settlement may ready downstreams
-    return { ok: true, event: ev, settlement: settled, fired: tick.fired };
+    return { ok: true, event: ev, settlement: settled, fired: tick.fired,
+      ...(retryEvent ? { retry_event: retryEvent } : {}) };
+  }
+
+  // management drill-down: declaration, state, settlements
+  // (receipts), events for one unit. null when unknown.
+  unitDetail(name, nowMs = this.now()) {
+    const unit = this.store.units[name];
+    if (!unit) return null;
+    const st = this.stateOf(name);
+    const { bad } = this.invalidSet();
+    return { at: iso(nowMs), unit,
+      state: { sequence: st.sequence || 0,
+        last_status: st.last_status || null,
+        consumed: st.consumed || {}, watermarks: st.watermarks || {},
+        blocked: st.blocked || [],
+        blocked_since: st.blocked_since_ms ? iso(st.blocked_since_ms) : null },
+      errors: bad.get(name) || [],
+      settlements: this.receiptsOf(name),
+      events: this.store.events.filter(e => e.unit === name) };
+  }
+
+  unitDetail(name) {
+    const unit = this.store.units[name];
+    if (!unit) return null;
+    const st = this.status();
+    return { ok: true, unit,
+      status: st.units.find(u => u.name === name) || null,
+      settlements: this.receiptsOf(name).slice(-20),
+      events: st.events.filter(e => e.unit === name).slice(-20) };
   }
 
   status(nowMs = this.now()) {
@@ -314,24 +457,36 @@ export class Scheduler {
         const deps = depsOf(u);
         const a = deps.length ? assess(u, tasks, invalid, st, (n) => this.receiptsOf(n)) : null;
         const info = u.schedule ? slotInfo(u, st, nowMs) : null;
-        return { name: u.name, enabled: !!u.enabled, schedule: u.schedule || null,
+        return { name: u.name, kind: u.kind || "script",
+          enabled: !!u.enabled, schedule: u.schedule || null,
+          expected_duration_secs: u.expected_duration_secs || null,
+          retry: u.retry || null,
           offset_secs: offsetSecs(u), needs: u.needs || [],
           depends_on: deps, outputs: u.outputs || {},
           errors: bad.get(u.name) || [],
           last_sequence: st.sequence || 0, last_status: st.last_status || null,
+          retry: u.retry || null,
+          expected_duration_secs: u.expected_duration_secs || null,
+          last_settlement: this.receiptsOf(u.name).at(-1) || null,
           consumed: st.consumed || {}, watermarks: st.watermarks || {},
           next_due: info && !info.due ? iso(info.slot_ms) : null,
           blocked: a && !a.ready ? a.blocked : [],
           blocked_since: st.blocked_since_ms ? iso(st.blocked_since_ms) : null };
       }),
       events: this.store.events.map(ev => ({
-        id: ev.id, unit: ev.unit, status: ev.status, reason: ev.reason,
+        id: ev.id, run_id: ev.run_id || null, unit: ev.unit,
+        kind: ev.kind || "script", status: ev.status, reason: ev.reason,
+        retry_attempt: ev.retry_attempt || 0,
+        not_before: ev.not_before_ms ? iso(ev.not_before_ms) : null,
+        dispatch: ev.dispatch || null,
         needs: ev.needs, attempts: ev.attempts, created_at: ev.created_at,
         slot: ev.slot_ms ? iso(ev.slot_ms) : null,
         lease: ev.lease ? { subscriber: ev.lease.subscriber,
           expires_at: iso(ev.lease.expires_ms), heartbeats: ev.lease.heartbeats } : null,
         blocked_no_advertiser: ev.status === "queued" && !this.advertiserFor(ev),
         ack: ev.ack })),
+      budget: this.store.budget,
+      escalations: this.store.escalations.slice(-20),
       subscribers: Object.values(this.store.subscribers),
       duplicates: this.store.duplicates.slice(-20),
       counts: { units: tasks.size,

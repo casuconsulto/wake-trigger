@@ -44,6 +44,13 @@ export function validateFlowDecl(t) {
     if (r.backoff_secs !== undefined && !(r.backoff_secs >= 0)) return "retry.backoff_secs >= 0";
     if (r.on !== undefined && (!Array.isArray(r.on) || r.on.some(c => !["transient", "any"].includes(c)))) return "retry.on subset of transient|any";
   }
+  if (t.kind !== undefined && !["script", "agent"].includes(t.kind)) return "kind must be script|agent";
+  if (t.kind === "agent") {
+    if (!t.agent || typeof t.agent.instructions !== "string" || !t.agent.instructions.trim())
+      return "agent unit needs agent.instructions (registered definition, not wire payload)";
+    if (!(t.expected_duration_secs > 0)) return "agent unit needs expected_duration_secs (lease)";
+  }
+  if (t.agent !== undefined && t.kind !== "agent") return "agent block only on kind:agent units";
   if (t.clock !== undefined && !["floor", "removed"].includes(t.clock)) return "clock must be floor|removed";
   if (t.needs !== undefined && (!Array.isArray(t.needs) || t.needs.some(c => typeof c !== "string" || !c))) return "needs must be capability list";
   if (t.expected_duration_secs !== undefined && !(t.expected_duration_secs > 0)) return "expected_duration_secs > 0";

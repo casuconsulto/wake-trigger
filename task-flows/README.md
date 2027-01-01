@@ -1,6 +1,6 @@
-# task flows slice 2 — ec2 scheduler, durable queue, subscriber
+# task flows — scheduler, queue, subscriber, agent nodes
 
-spec: `~/workspace/specs/task-flows.md` item 7/8, criterion 10.
+spec: `~/workspace/specs/task-flows.md` items 5,7,8, criteria 6,7,10.
 language: javascript (bun).
 
 ## pieces
@@ -64,3 +64,45 @@ expiry redelivery (killed subscriber), capability no-advertiser
 blocked, payload validation, watermark subsumption, missing
 output rejection, http auth fail-closed + long-poll wake,
 scheduler loop. slice 1 suite still green against shared graph.
+
+## slice 3: agent nodes + proving edge (local ratification)
+
+- `agent.mjs` — vm agent dispatcher. claims `kind:"agent"` events,
+  wakes an agent via bidipoqo submit (origin `task-flows`) with a
+  payload naming unit, run id, consumed settlements/receipts,
+  required output capabilities, and a receipt file path; agent
+  writes receipt there, dispatcher acks it into the scheduler —
+  receipt settles the node, downstreams ready. no token in
+  payload. budget counted at dispatch (`recordDispatch` after
+  submit succeeds): status `budget` totals agent runs by
+  day/unit including retries; submit failure releases the event
+  uncounted. agent receipt `run_id` must match dispatched run.
+  `--once` for one round, default loop; also delivers pending
+  escalation pings via bidipoqo once each.
+- unit declaration `kind:"agent"` requires `agent.instructions`
+  (registered definition, not wire payload) and
+  `expected_duration_secs` (lease = 2x). needs auto-include
+  `agent`; script subscriber claims `kind=script`, dispatcher
+  claims `kind=agent`.
+- `units/proving-edge.json` — chat-backup root daily 05:27
+  america/chicago, outputs `backup.manifest@1` +
+  `backup.watermark@1`; wiki-candidates-scan pure downstream
+  requiring both caps, decrypt-per-run + delete plaintext +
+  deliver to wiki candidates chat instructions in definition.
+  definitions only: existing `chat-backup-daily` /
+  `wiki-candidates-daily` crons untouched until slice 5
+  migration after live scheduler proof.
+- scheduler retry re-enqueue: rejected settlement with declared
+  `retry` re-enqueues per attempts/backoff/failure class
+  (`not_before`), counted in budget; undeclared/permanent do not.
+- escalation: blocked past deadline (24h daily, else 2x period,
+  `deadline_secs` override) records one escalation per blocked
+  episode naming upstream; `GET /escalations?pending=1`,
+  `POST /escalations/:id/ack`; dispatcher pings via bidipoqo.
+- routes added: `GET /units/:name/definition`,
+  `POST /events/:id/dispatch|release`, claim `kind=` filter.
+- tests `tests/agent.test.mjs`: proving-edge e2e with stub agent
+  over real handler seam, budget, run-id authenticity, retry
+  backoff/class/undeclared, escalation once + ping delivery,
+  dispatch-failure release. no real backup/scan/bidipoqo wake in
+  tests; real edge activation is slice 5.

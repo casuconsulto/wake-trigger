@@ -34,6 +34,17 @@ export function createHandler(sched, token) {
     if (req.method === "POST" && body === null) return json({ ok: false, error: "json body required" }, 400);
 
     if (path === "/status" && req.method === "GET") { sched.tick(); return json(sched.status()); }
+    const um = path.match(/^\/units\/([^/]+)$/);
+    if (um && req.method === "GET") {
+      const d = sched.unitDetail(decodeURIComponent(um[1]));
+      return d ? json(d) : json({ ok: false, error: "unknown unit" }, 404);
+    }
+    const dm = path.match(/^\/units\/([^/]+)\/definition$/);
+    if (dm && req.method === "GET") {
+      const u = sched.store.units[decodeURIComponent(dm[1])];
+      return u ? json({ ok: true, unit: u })
+        : json({ ok: false, error: "unknown unit" }, 404);
+    }
     if (path === "/units" && req.method === "POST") {
       const r = sched.registerUnit(body.unit || body);
       return json(r, r.ok ? 200 : 400);
@@ -49,21 +60,35 @@ export function createHandler(sched, token) {
       const caps = (url.searchParams.get("caps") || "").split(",").filter(Boolean);
       const waitMs = Math.min(Number(url.searchParams.get("wait_ms") || 0), 55000);
       if (!sub) return json({ ok: false, error: "subscriber required" }, 400);
-      let r = sched.claim(sub, caps);
+      const kind = url.searchParams.get("kind");
+      const kinds = kind ? kind.split(",").filter(Boolean) : null;
+      let r = sched.claim(sub, caps, { kinds });
       if (!r.event && waitMs > 0) {
         await new Promise((resolve) => {
           const t = setTimeout(resolve, waitMs);
           sched.waiters.add(() => { clearTimeout(t); resolve(); });
         });
-        r = sched.claim(sub, caps);
+        r = sched.claim(sub, caps, { kinds });
       }
       return json(r);
     }
-    const m = path.match(/^\/events\/([^/]+)\/(heartbeat|ack)$/);
+    const m = path.match(/^\/events\/([^/]+)\/(heartbeat|ack|dispatch|release)$/);
     if (m && req.method === "POST") {
-      const r = m[2] === "heartbeat"
-        ? sched.heartbeat(m[1], body.subscriber)
+      const r = m[2] === "heartbeat" ? sched.heartbeat(m[1], body.subscriber)
+        : m[2] === "dispatch" ? sched.recordDispatch(m[1], body.subscriber, body.dispatch || {})
+        : m[2] === "release" ? sched.release(m[1], body.subscriber, body.reason)
         : sched.ack(m[1], body.subscriber, body.receipt);
+      return json(r, r.ok ? 200 : 400);
+    }
+    if (path === "/escalations" && req.method === "GET") {
+      sched.tick();
+      const pending = url.searchParams.get("pending") === "1";
+      return json({ ok: true, escalations: sched.store.escalations
+        .filter(e => !pending || e.status === "pending") });
+    }
+    const em = path.match(/^\/escalations\/([^/]+)\/ack$/);
+    if (em && req.method === "POST") {
+      const r = sched.ackEscalation(em[1], body || {});
       return json(r, r.ok ? 200 : 400);
     }
     if (path === "/tick" && req.method === "POST") return json(sched.tick());
