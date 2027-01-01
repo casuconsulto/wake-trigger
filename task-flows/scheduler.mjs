@@ -17,7 +17,9 @@ export function emptyStore() {
   return { version: 1, units: {}, unit_state: {}, settlements: {},
     events: [], subscribers: {}, duplicates: [], escalations: [],
     budget: { agent_runs_total: 0, agent_retries_total: 0,
-      by_day: {}, by_unit: {} } };
+      by_day: {}, by_unit: {} },
+    progress: { ticks: 0, last_tick_at: null, events_created: 0,
+      acks: 0, redeliveries: 0, escalations: 0 } };
 }
 export function loadStore(path) {
   if (!path || !existsSync(path)) return emptyStore();
@@ -168,6 +170,10 @@ export class Scheduler {
       ...(stale ? { stale: true } : {}),
       attempts: 0, lease: null, ack: null, dispatch: null };
     this.store.events.push(ev);
+    this.store.progress = { ticks: 0, last_tick_at: null,
+      events_created: 0, acks: 0, redeliveries: 0, escalations: 0,
+      ...(this.store.progress || {}) };
+    this.store.progress.events_created++;
     this.save(); this.wake();
     return { ok: true, event: ev };
   }
@@ -176,10 +182,21 @@ export class Scheduler {
   // downstreams, record blocked. returns summary; idempotent.
   tick(nowMs = this.now()) {
     const fired = [], blocked = [], expired = [], escalations = [];
+    this.store.progress = { ticks: 0, last_tick_at: null,
+      events_created: 0, acks: 0, redeliveries: 0, escalations: 0,
+      ...(this.store.progress || {}) };
+    this.store.progress.ticks++;
+    this.store.progress.last_tick_at = iso(nowMs);
+    // prune subscribers unseen >1h: one-off probes age out,
+    // doctor stale check (300s) catches recent deaths first.
+    for (const [id, sub] of Object.entries(this.store.subscribers))
+      if (sub.last_seen && nowMs - Date.parse(sub.last_seen) > 3600000)
+        delete this.store.subscribers[id];
     for (const ev of this.store.events) {
       if (ev.status === "leased" && ev.lease && nowMs > ev.lease.expires_ms) {
         ev.status = "queued"; expired.push(ev.id);
         ev.lease = null; ev.redeliveries = (ev.redeliveries || 0) + 1;
+        this.store.progress.redeliveries++;
       }
     }
     const { invalid } = this.invalidSet();
@@ -210,6 +227,7 @@ export class Scheduler {
               deadline_secs: deadlineSecs, at: iso(nowMs),
               status: "pending", ping: null };
             this.store.escalations.push(esc);
+            this.store.progress.escalations++;
             escalations.push(esc);
             if (this.onEscalation) {
               try { esc.ping = this.onEscalation(esc) || { sink: "callback" };
@@ -391,6 +409,10 @@ export class Scheduler {
     st.sequence = seq; st.last_status = settled.status;
     if (ev.consumed) applyConsumed(st, ev.consumed);
     ev.status = "acked"; ev.lease = null;
+    this.store.progress = { ticks: 0, last_tick_at: null,
+      events_created: 0, acks: 0, redeliveries: 0, escalations: 0,
+      ...(this.store.progress || {}) };
+    this.store.progress.acks++;
     ev.ack = { subscriber: subscriberId, at: iso(this.now()),
       receipt_run_id: receipt.run_id || null, sequence: seq };
     // declared retry: graph re-enqueues rejected settlement per
@@ -486,6 +508,9 @@ export class Scheduler {
         blocked_no_advertiser: ev.status === "queued" && !this.advertiserFor(ev),
         ack: ev.ack })),
       budget: this.store.budget,
+      progress: this.store.progress || { ticks: 0,
+        last_tick_at: null, events_created: 0, acks: 0,
+        redeliveries: 0, escalations: 0 },
       escalations: this.store.escalations.slice(-20),
       subscribers: Object.values(this.store.subscribers),
       duplicates: this.store.duplicates.slice(-20),

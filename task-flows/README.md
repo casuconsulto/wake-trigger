@@ -106,3 +106,81 @@ scheduler loop. slice 1 suite still green against shared graph.
   backoff/class/undeclared, escalation once + ping delivery,
   dispatch-failure release. no real backup/scan/bidipoqo wake in
   tests; real edge activation is slice 5.
+
+## slice 5: migration, rollback, doctor (2027-01-01)
+
+live state: slice 3 scheduler/server deployed through driver
+(token verified live, health + authed status, unauthed 401,
+synthetic-probe state preserved). proving-edge units registered
+on live scheduler **disabled** (`chat-backup` daily 05:27
+america/chicago, `wiki-candidates-scan` pure downstream blocked
+on disabled dependency) — no double-fire with existing crons.
+agent dispatcher installed on vm detached (no systemd user bus):
+`install-agent-dispatcher.sh --ensure`, unit file in `systemd/`,
+status `agent.mjs --status`, subscriber id `vm-agent-dispatcher`
+caps agent,muse-data. script subscriber `vm` also live.
+
+### activation flip (final step, parent/oz, not done in slice 5)
+
+order matters, no silent double agent spend:
+
+1. verify `casu flows list`: both units present disabled, scan
+   blocked reason `dependency disabled: chat-backup`, dispatcher
+   + subscriber last_seen fresh, doctor findings empty except
+   known stale synthetic probe (prunes after 1h unseen).
+2. disable agent crons `chat-backup-daily` and
+   `wiki-candidates-daily` (disable, do not delete — rollback
+   re-enables). do this after that day's backup+scan have run,
+   before next 05:27 america/chicago.
+3. enable graph units: re-register both definitions from
+   `units/proving-edge.json` with `enabled:true` (POST /units or
+   casu flows define per unit). root next fires 05:27, scan fires
+   on settlement, no 13:52 clock.
+4. next morning verify: backup receipt outputs
+   backup.manifest@1/backup.watermark@1, scan receipt
+   scan.manifest_consumed@1 equals it, candidates delivered,
+   plaintext deleted, budget counted both runs. if any step
+   fails, rollback below before next 05:27.
+
+### rollback runbook
+
+one move, in order: re-register proving-edge units
+`enabled:false` (or remove edge + restore scan daily 13:52
+schedule — proven in tests/slice5.test.mjs), re-enable
+`chat-backup-daily` + `wiki-candidates-daily` crons, verify next
+cron runs. full graph rollback: stop ec2 unit
+`task-flows-scheduler`, remove caddy `/task-flows*` handle +
+reload, stop vm subscriber/dispatcher processes; store
+`/home/ubuntu/task-flows/store.json` survives, slice 1 vm runner
+and five script units unaffected.
+
+### doctor checks
+
+`doctor.mjs` (also casu doctor `flows` check, non-blocking):
+scheduler-wedged (progress tick counter/last_tick_at stale or
+next_deadline past — progress, not health green),
+blocked-past-deadline, unacked-events-aging (>1h queued/leased),
+subscriber-stale (>300s last_seen; subscribers prune after 1h
+unseen). progress counters in status/health: ticks,
+last_tick_at, events_created, acks, redeliveries, escalations
+(counters start at slice 5 deploy; earlier synthetic ack not
+counted). tests: tests/slice5.test.mjs synthetic bad state each
+check + rollback proof; casu flowsDoctorFindings test.
+
+### criteria audit (1-12)
+
+1 graph loads/validates: slice1 suite 43/43. 2 downstream on
+settlement: slice1 + slice3 agent e2e stub. 3 no settlement no
+fire blocked reason: slice1, live scan blocked disabled. 4
+failure block/stale/skip + escalation: slice1/slice3 tests,
+escalation ping once. 5 freshness watermark/per-settlement:
+slice1 tests. 6 proving edge real end-to-end: **gap** —
+definitions registered disabled live, stub e2e only; real run
+awaits activation flip. 7 budget honesty: slice3 tests, live
+budget fields zero until activation. 8 casu answers graph:
+casu flows list/show live. 9 existing units untouched: five
+script units unchanged, suites green. 10 scheduler/queue
+honesty: slice2 tests + live synthetic roundtrip preserved,
+lease/redelivery tests. 11 management surface: casu flows
+define/list/show live-verified slice4. 12 rollback one move:
+slice5 test edge removed + clock restored fires; runbook above.

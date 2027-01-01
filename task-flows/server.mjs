@@ -17,7 +17,7 @@ export function createHandler(sched, token) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/^\/task-flows/, "") || "/";
     if (path === "/health") return json({ ok: true, service: "task-flows-scheduler",
-      counts: sched.status().counts });
+      counts: sched.status().counts, progress: sched.status().progress });
     if (path === "/.deploy-token") {
       // driver proof-of-deploy nonce, public by design (not a secret)
       try {

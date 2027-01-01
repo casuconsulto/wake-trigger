@@ -1,0 +1,16 @@
+[Unit]
+Description=task flows agent dispatcher — claims agent events, wakes via bidipoqo
+After=network-online.target
+
+[Service]
+Type=simple
+# TASK_FLOWS_URL in env file; token read from
+# ~/.config/task-flows/token (mode 600), never in repo.
+EnvironmentFile=-%h/.config/task-flows/agent-dispatcher.env
+ExecStart=/opt/hatch-image/bin/bun %h/workspace/wake-trigger/task-flows/agent.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

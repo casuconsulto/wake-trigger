@@ -9,7 +9,7 @@
 // local-first: works against a local scheduler server for
 // ratification; ec2 promotion is not a gate on this code.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -186,6 +186,18 @@ export async function pingEscalationsOnce(cfg, { submit = submitBidipoqo } = {})
   return pinged;
 }
 
+export function writeDispatcherStatus(cfg, state, extra = {}) {
+  const dir = join(homedir(), ".local", "state", "task-flows");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "agent-dispatcher.json");
+  const tmp = path + ".tmp";
+  writeFileSync(tmp, JSON.stringify({ state, dispatcher: cfg.id,
+    caps: cfg.caps, pid: process.pid,
+    updated_at: new Date().toISOString(), ...extra }, null, 2));
+  renameSync(tmp, path);
+  return path;
+}
+
 export async function dispatcherLoop(cfg, opts = {}) {
   if (!cfg.base) throw new Error("TASK_FLOWS_URL required");
   if (!cfg.token) throw new Error("TASK_FLOWS_TOKEN or token file required");
@@ -194,10 +206,14 @@ export async function dispatcherLoop(cfg, opts = {}) {
     try {
       await pingEscalationsOnce(cfg, opts).catch(() => []);
       const r = await dispatchOnce(cfg, opts);
+      writeDispatcherStatus(cfg, r.dispatched ? "dispatched" : "idle",
+        { last_error: null });
       backoff = 1000;
       if (!r.dispatched) await new Promise(s => setTimeout(s, cfg.waitMs));
     } catch (e) {
       console.error(`agent-dispatcher: ${e.message}`);
+      try { writeDispatcherStatus(cfg, "error",
+        { last_error: String(e.message || e) }); } catch {}
       await new Promise(s => setTimeout(s, backoff));
       backoff = Math.min(backoff * 2, 60000);
     }
@@ -206,6 +222,13 @@ export async function dispatcherLoop(cfg, opts = {}) {
 
 if (import.meta.main) {
   const cfg = dispatcherConfig();
+  if (process.argv.includes("--status")) {
+    const path = join(homedir(), ".local", "state", "task-flows",
+      "agent-dispatcher.json");
+    console.log(existsSync(path) ? readFileSync(path, "utf8")
+      : JSON.stringify({ state: "unknown", dispatcher: cfg.id }));
+    process.exit(0);
+  }
   if (process.argv.includes("--once")) {
     const pinged = await pingEscalationsOnce(cfg).catch(() => []);
     const r = await dispatchOnce(cfg);
