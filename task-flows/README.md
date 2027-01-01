@@ -138,6 +138,15 @@ inverted fetch-backup-content -> chat-backup -> scan graph
 (c138937) landed in repo during the run but was not registered;
 migration owed before a scheduled fire would double shapes —
 swap registration in one move, never both firing.
+inverted activation done 2027-01-01 (oz tap): units enabled in
+repo + live scheduler (fetch registered disabled, chat-backup
+re-registered script shape, fetch enabled last), old crons
+chat-backup-daily + wiki-candidates-daily already disabled,
+fetch fired missed-slot collapse same day, next_due
+2027-01-02T11:27Z (05:27 america/chicago), manual enqueue
+targets fetch-backup-content. subscriber caps gained
+agent-content; subscriber + dispatcher restarted detached
+(no systemd user bus).
 
 ### activation flip runbook (as executed)
 

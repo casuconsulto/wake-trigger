@@ -2,7 +2,7 @@
   {
     "name": "fetch-backup-content",
     "kind": "script",
-    "enabled": false,
+    "enabled": true,
     "owner": "casu",
     "needs": [
       "script",
@@ -21,12 +21,12 @@
         "type": "object"
       }
     },
-    "note": "backup graph root: vm prep + bidipoqo agent content pull + relay staging to server; receipt budget.agent_turns; manual enqueue targets fetch; no fetch retry initially; disabled until activation flip, never both shapes firing"
+    "note": "backup graph root: vm prep + bidipoqo agent content pull + relay staging to server; receipt budget.agent_turns; manual enqueue targets fetch; no fetch retry initially; activated 2027-01-01 oz tap, old crons disabled, never both shapes firing"
   },
   {
     "name": "chat-backup",
     "kind": "script",
-    "enabled": false,
+    "enabled": true,
     "owner": "casu",
     "needs": [
       "script"
@@ -58,7 +58,7 @@
         "transient"
       ]
     },
-    "note": "server-local/ec2 integrate, idempotent per run_id, consumes named staging run; retry backup only; disabled until activation flip"
+    "note": "server-local/ec2 integrate, idempotent per run_id, consumes named staging run; retry backup only; activated 2027-01-01"
   },
   {
     "name": "wiki-candidates-scan",
