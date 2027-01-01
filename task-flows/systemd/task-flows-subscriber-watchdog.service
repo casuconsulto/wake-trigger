@@ -1,0 +1,6 @@
+[Unit]
+Description=task flows subscriber watchdog — reinstall after vm replacement
+
+[Service]
+Type=oneshot
+ExecStart=%h/workspace/wake-trigger/task-flows/install-subscriber.sh --ensure

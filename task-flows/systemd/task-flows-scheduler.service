@@ -1,0 +1,23 @@
+[Unit]
+Description=task flows scheduler — ec2 resident, durable ack queue
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/task-flows
+# TASK_FLOWS_TOKEN in env file mode 600, never in repo.
+EnvironmentFile=/home/ubuntu/task-flows/.env
+Environment=TASK_FLOWS_STORE=/home/ubuntu/task-flows/store.json
+Environment=TASK_FLOWS_HOST=127.0.0.1
+Environment=TASK_FLOWS_PORT=8477
+ExecStart=/home/ubuntu/.bun/bin/bun /home/ubuntu/task-flows/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+MemoryHigh=48M
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

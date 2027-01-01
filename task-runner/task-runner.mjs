@@ -9,6 +9,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, statSync } from "node:fs";
 import { join, basename } from "node:path";
 import { homedir } from "node:os";
+import { normalizeDep, depsOf, validateFlowDecl, graphErrors, assess as graphAssess, applyConsumed, outputProblems } from "../task-flows/graph.mjs";
+export { normalizeDep, depsOf };
 
 const ROOT = process.env.TASKS_D || join(homedir(), "tasks.d");
 const STATE = join(ROOT, "state");
@@ -19,23 +21,6 @@ const iso = (t) => new Date(t).toISOString();
 function ensure() { mkdirSync(RUNS, { recursive: true }); }
 function atomic(path, obj) { const tmp = path + ".tmp"; writeFileSync(tmp, JSON.stringify(obj, null, 2)); renameSync(tmp, path); }
 function readJson(p, d = null) { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return d; } }
-
-// ---- task flows: declarations ----
-export function normalizeDep(d) {
-  if (typeof d === "string") return { unit: d, requires: [], mode: "watermark", on_upstream_failure: "block" };
-  return { unit: d.unit, requires: d.requires || [], mode: d.mode || "watermark",
-    on_upstream_failure: d.on_upstream_failure || "block",
-    ...(d.deadline_secs ? { deadline_secs: d.deadline_secs } : {}) };
-}
-export const depsOf = (t) => (t.depends_on || []).map(normalizeDep);
-const CAP_RE = /^[^@\s]+@\d+$/;
-const OUT_TYPES = ["string", "number", "boolean", "object", "array"];
-function typeOk(v, type) {
-  if (type === "array") return Array.isArray(v);
-  if (type === "object") return v !== null && typeof v === "object" && !Array.isArray(v);
-  if (type === "number") return typeof v === "number" && Number.isFinite(v);
-  return typeof v === type;
-}
 
 export function loadTasks() {
   ensure();
@@ -51,35 +36,7 @@ export function loadTasks() {
     if (err) { errors.push({ file, task: t?.name || null, error: err }); if (t?.name) invalid.add(t.name); continue; }
     t._file = file; tasks.set(t.name, t);
   }
-  // graph validation: dependency edges + composition edges.
-  // invalid units are excluded from firing, visible in errors;
-  // downstreams of an invalid unit block (not cascade-invalid).
-  const bad = new Map(); // name -> [errors]
-  const mark = (name, error) => { if (!bad.has(name)) bad.set(name, []); bad.get(name).push(error); };
-  for (const t of tasks.values()) {
-    for (const d of depsOf(t)) {
-      if (d.unit === t.name) { mark(t.name, `self-dependency: ${t.name} depends on itself`); continue; }
-      const up = tasks.get(d.unit);
-      if (!up) { mark(t.name, `unknown dependency: ${d.unit}`); continue; }
-      for (const cap of d.requires)
-        if (!up.outputs || !(cap in up.outputs))
-          mark(t.name, `capability requirement unmet: ${d.unit} does not advertise ${cap}`);
-    }
-  }
-  const edgesOf = (t) => [...depsOf(t).map(d => d.unit), ...(t.run?.tasks || [])];
-  for (const t of tasks.values()) {
-    const seen = new Set(), stack = [...edgesOf(t)];
-    while (stack.length) {
-      const n = stack.pop();
-      if (n === t.name) {
-        if (!bad.get(t.name)?.some(e => e.startsWith("self-dependency")))
-          mark(t.name, (t.run?.tasks || []).length && !depsOf(t).length ? "composition cycle" : `dependency cycle through ${t.name}`);
-        break;
-      }
-      if (seen.has(n)) continue; seen.add(n);
-      const nt = tasks.get(n); if (nt) stack.push(...edgesOf(nt));
-    }
-  }
+  const bad = graphErrors(tasks);
   for (const [name, errs] of bad) {
     for (const error of errs) errors.push({ file: tasks.get(name)?._file, task: name, error });
     tasks.delete(name); invalid.add(name);
@@ -100,31 +57,7 @@ function validate(t, stem) {
     if ((k === "daily" || k === "weekly") && !/^\d{2}:\d{2}/.test(t.schedule.time || "")) return "schedule time HH:MM";
   }
   if (t.report && !["failure-only", "always", "never"].includes(t.report)) return "bad report mode";
-  if (t.depends_on !== undefined) {
-    if (!Array.isArray(t.depends_on)) return "depends_on must be a list";
-    for (const d of t.depends_on) {
-      const n = typeof d === "string" ? { unit: d } : d;
-      if (!n || typeof n.unit !== "string" || !n.unit) return "depends_on entry needs unit";
-      if (n.mode && !["watermark", "per-settlement"].includes(n.mode)) return "bad depends_on mode";
-      if (n.on_upstream_failure && !["block", "stale", "skip"].includes(n.on_upstream_failure)) return "bad on_upstream_failure";
-      if (n.requires !== undefined && (!Array.isArray(n.requires) || n.requires.some(c => typeof c !== "string" || !CAP_RE.test(c)))) return "requires must be capability@version list";
-      if (n.deadline_secs !== undefined && !(n.deadline_secs > 0)) return "deadline_secs > 0";
-    }
-  }
-  if (t.outputs !== undefined) {
-    if (!t.outputs || typeof t.outputs !== "object" || Array.isArray(t.outputs)) return "outputs must be an object";
-    for (const [cap, decl] of Object.entries(t.outputs)) {
-      if (!CAP_RE.test(cap)) return `output capability must be name@version: ${cap}`;
-      if (!decl || !OUT_TYPES.includes(decl.type)) return `output ${cap} needs type ${OUT_TYPES.join("|")}`;
-    }
-  }
-  if (t.retry !== undefined) {
-    const r = t.retry;
-    if (!r || !Number.isInteger(r.attempts) || r.attempts < 0 || r.attempts > 20) return "retry.attempts integer 0..20 (retries after first run)";
-    if (r.backoff_secs !== undefined && !(r.backoff_secs >= 0)) return "retry.backoff_secs >= 0";
-    if (r.on !== undefined && (!Array.isArray(r.on) || r.on.some(c => !["transient", "any"].includes(c)))) return "retry.on subset of transient|any";
-  }
-  if (t.clock !== undefined && !["floor", "removed"].includes(t.clock)) return "clock must be floor|removed";
+  const flowErr = validateFlowDecl(t); if (flowErr) return flowErr;
   return null;
 }
 function statePath(name) { return join(STATE, name + ".json"); }
@@ -159,60 +92,9 @@ function tzSlot(tnow, h, m, tz) {
 }
 function bootId() { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { return "unknown"; } }
 
-// ---- task flows: readiness ----
-function deadlineSecs(edge, up) {
-  if (edge.deadline_secs) return edge.deadline_secs;
-  const sch = up?.schedule;
-  if (!sch || sch.kind === "daily") return 86400;
-  if (sch.kind === "interval") return 2 * sch.every_secs;
-  if (sch.kind === "weekly") return 2 * 7 * 86400;
-  return 86400;
-}
-// assess downstream readiness; pure read, no mutation.
-// returns {ready, stale, consumed:{unit:{sequence,run_id,subsumed,subsumed_count}},
-//          blocked:[{unit,reason,deadline_secs}], skips:[{unit,sequence,run_id}]}
 export function assess(t, tasks, invalid, s) {
-  const consumedState = s.consumed || {};
-  const out = { ready: true, stale: false, consumed: {}, blocked: [], skips: [] };
-  for (const edge of depsOf(t)) {
-    const upName = edge.unit, up = tasks.get(upName);
-    const block = (reason) => { out.ready = false; out.blocked.push({ unit: upName, reason, deadline_secs: deadlineSecs(edge, up) }); };
-    if (!up) { block(invalid?.has(upName) ? `dependency invalid: ${upName}` : `dependency missing: ${upName}`); continue; }
-    if (!up.enabled) { block(`dependency disabled: ${upName}`); continue; }
-    const wm = consumedState[upName]?.sequence || 0;
-    const rs = receipts(upName);
-    const settled = rs.filter(r => (r.status === "resolved" || r.status === "rejected") && (r.sequence || 0) > wm);
-    const pending = rs.some(r => r.status === "pending");
-    const plan = (r, stale) => {
-      const subsumed = settled.filter(x => x.sequence < r.sequence).map(x => x.sequence);
-      out.consumed[upName] = { sequence: r.sequence, run_id: r.run_id, subsumed, subsumed_count: subsumed.length, ...(stale ? { stale: true } : {}) };
-      if (stale) out.stale = true;
-    };
-    const onFailure = (r) => {
-      if (edge.on_upstream_failure === "stale") plan(r, true);
-      else if (edge.on_upstream_failure === "skip") { out.ready = false; out.skips.push({ unit: upName, sequence: r.sequence, run_id: r.run_id }); }
-      else block(`upstream rejected: ${upName} sequence ${r.sequence} (${r.summary || "rejected"})`);
-    };
-    if (!settled.length) { block(pending ? `dependency pending: ${upName}` : `no fresh settlement: ${upName} (watermark ${wm})`); continue; }
-    if (edge.mode === "per-settlement") {
-      const next = settled[0]; // oldest unconsumed, in order
-      if (next.status === "resolved") plan(next, false); else onFailure(next);
-    } else { // watermark: newest resolved wins, older subsumed
-      const resolved = settled.filter(r => r.status === "resolved");
-      const rejected = settled.filter(r => r.status === "rejected");
-      const newestRes = resolved[resolved.length - 1], newestRej = rejected[rejected.length - 1];
-      if (newestRes && (!newestRej || newestRes.sequence > newestRej.sequence)) plan(newestRes, false);
-      else if (newestRej) onFailure(newestRej);
-    }
-  }
-  if (out.skips.length) out.ready = false;
-  return out;
+  return graphAssess(t, tasks, invalid, s, receipts);
 }
-function applyConsumed(s, consumed) {
-  s.consumed = { ...(s.consumed || {}), ...consumed };
-  s.watermarks = Object.fromEntries(Object.entries(s.consumed).map(([k, v]) => [k, v.sequence]));
-}
-
 export function evalReportWhen(stdout, checks) {
   if (!checks?.length) return [];
   let doc = null;
@@ -275,16 +157,6 @@ function finalJsonDoc(stdout) {
   }
   return null;
 }
-function outputProblems(t, outputs) {
-  const problems = [];
-  for (const [cap, decl] of Object.entries(t.outputs || {})) {
-    const v = outputs?.[cap];
-    if (v === undefined) { if (!decl.optional) problems.push(`missing required output ${cap}`); }
-    else if (!typeOk(v, decl.type)) problems.push(`output ${cap} wrong type: expected ${decl.type}`);
-  }
-  return problems;
-}
-
 export async function runOne(name, { manual = false, depth = 0, consumed = null, stale = false, retryAttempt = 0 } = {}) {
   const { tasks } = loadTasks(); const t = tasks.get(name);
   if (!t) throw new Error("unknown task " + name);

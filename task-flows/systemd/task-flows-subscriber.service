@@ -1,0 +1,16 @@
+[Unit]
+Description=task flows subscriber — outbound long-poll to ec2 scheduler
+After=network-online.target
+
+[Service]
+Type=simple
+# TASK_FLOWS_URL + caps in env file; token read from
+# ~/.config/task-flows/token (mode 600), never in repo.
+EnvironmentFile=-%h/.config/task-flows/subscriber.env
+ExecStart=/opt/hatch-image/bin/bun %h/workspace/wake-trigger/task-flows/subscriber.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target
