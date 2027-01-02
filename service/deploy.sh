@@ -14,7 +14,7 @@
 # does not touch caddy (blocks already live), dns, or other services.
 set -euo pipefail
 
-BOX=ubuntu@44.217.154.1
+BOX=ubuntu@casuconsulto.click
 KEY=/home/hatch/.ssh/bouncer-aws.pem
 REMOTE=/home/ubuntu/bidipoqo
 HERE="$(cd "$(dirname "$0")" && pwd)"

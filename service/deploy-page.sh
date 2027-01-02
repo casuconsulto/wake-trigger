@@ -14,7 +14,7 @@
 # hub (deploy-hub.sh) and is not touched by this script.
 set -euo pipefail
 
-BOX=ubuntu@44.217.154.1
+BOX=ubuntu@casuconsulto.click
 KEY=/home/hatch/.ssh/bouncer-aws.pem
 REMOTE=/home/ubuntu/bidipoqo-page
 HUB="$HOME/workspace/vercel-apps/projects-hub"
