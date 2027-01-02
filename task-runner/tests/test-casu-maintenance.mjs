@@ -29,9 +29,11 @@ const d = delegateDetail("ec2", { ok: false, refresh_error: "", fetch_error: "",
     { kind: "delegate-divergence-new", detail: "5 new divergence(s): ec2/infra/dir-missing" },
     { kind: "delegate-extra", detail: "26 running units (informational)" },
     { kind: "delegate-expected-inactive", detail: "4 expected-inactive (informational)" },
+    { kind: "delegate-on-demand-resting", detail: "180 on-demand tenant(s) resting (informational)" },
   ] });
 ok(d.includes("delegate-divergence-new: 5 new"), "hard flag named");
 ok(!d.includes("delegate-extra"), "informational flags excluded");
+ok(!d.includes("delegate-on-demand-resting"), "resting excluded, not divergence");
 ok(d.includes("refresh/fetch errors: none reported"), "empty errors labeled");
 ok(!/refresh_error=($|\s)/.test(d), "no bare empty error field");
 

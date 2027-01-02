@@ -43,9 +43,13 @@ export function delegateDetail(host, j) {
   const errs = [];
   if (j?.refresh_error) errs.push(`refresh_error=${j.refresh_error}`);
   if (j?.fetch_error) errs.push(`fetch_error=${j.fetch_error}`);
+  // informational kinds mirror INFORMATIONAL_FLAG_KINDS in
+  // casu/src/delegate.js: running units outside desired, resolved
+  // debt, expected-inactive, on-demand resting — never divergence.
   const hardFlags = (j?.flags || []).filter(f =>
     !["delegate-extra", "delegate-divergence-resolved",
-      "delegate-expected-inactive"].includes(f.kind));
+      "delegate-expected-inactive",
+      "delegate-on-demand-resting"].includes(f.kind));
   const parts = [`delegate ${host} ok=${j?.ok}`];
   if (hardFlags.length)
     parts.push(hardFlags.map(f => `${f.kind}: ${f.detail}`).join("; "));
